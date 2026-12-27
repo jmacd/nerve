@@ -22,6 +22,34 @@ The [gradient](cmd/gradient/main.go) draws into a 64x64
 `frame[y][x]`. Change `draw` to try another animation. Go sends 20 frames
 per second; the PRUs refresh and dither the display independently.
 
+### Run the installed gradient
+
+From your Mac, run the copy already built on `nervekit`:
+
+```sh
+ssh debian@nervekit 'cd ~/nerve-lab-0008 && sh run.sh gradient'
+```
+
+The gradient runs for 30 seconds, prints timing statistics, then blanks
+the panels and stops both PRUs. To check panel alignment for 15 seconds:
+
+```sh
+ssh debian@nervekit 'cd ~/nerve-lab-0008 && sh run.sh layout'
+```
+
+Look for one continuous white diagonal from top left to bottom right,
+with groups of 1, 2, 3 and 4 green bars across the top.
+
+After a reboot, the old service starts the checkerboard. Stop it and run
+the [pin experiment](#visual-lab) before starting the gradient again:
+
+```sh
+ssh -t debian@nervekit 'sudo systemctl stop nerve.service && cd ~/nerve-lab-0007 && sh run.sh pins'
+```
+
+### Build and run a new copy
+
+These commands use `~/nerve-display` so the installed lab stays intact.
 On the host, build the ARM program and copy it with the firmware sources:
 
 ```sh
@@ -42,11 +70,6 @@ sh run.sh dark      # check frame delivery and timing with black pixels
 sh run.sh layout    # inspect panel order for 15 seconds
 sh run.sh gradient  # watch the moving gradient for 30 seconds
 ```
-
-The layout pattern should show one continuous white diagonal from top left
-to bottom right, with groups of 1, 2, 3 and 4 green bars across the top.
-The first gradient run showed a jump at the seam. The revised mapping in
-`display.Present` needs a visual check with this pattern.
 
 ### Data flow
 

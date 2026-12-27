@@ -4,6 +4,7 @@
 *.dll
 *.so
 *.dylib
+/experiments/pins/*.obj
 
 # Test binary, built with `go test -c`
 *.test

@@ -9,9 +9,34 @@ fail() {
 
 pru=/sys/class/remoteproc/remoteproc1
 gpio=/sys/class/gpio
-exec 9<run.sh
+exec 9<"$pru/name"
 flock -n 9 || fail "experiment already running"
-[ -s pins.out ] || fail "run make first"
+[ "$#" -le 2 ] || fail "usage: sh run.sh [pins|pair|{pulse|fade|smooth} [125|250|500|1000]]"
+mode=${1-pins}
+width=${2-250}
+case "$mode" in
+    pins)
+        [ "$#" -le 1 ] || fail "pins takes no pulse width"
+        image=pins.out
+        duration=13
+        ;;
+    pair)
+        [ "$#" -eq 1 ] || fail "pair uses fixed widths of 250 and 1000 ns"
+        image=pair-250.out
+        duration=34
+        ;;
+    pulse|fade|smooth)
+        case "$width" in
+            125|250|500|1000) ;;
+            *) fail "choose 125, 250, 500 or 1000 ns" ;;
+        esac
+        image=$mode-$width.out
+        duration=18
+        if [ "$mode" != pulse ]; then duration=32; fi
+        ;;
+    *) fail "choose pins, pair, pulse, fade or smooth" ;;
+esac
+[ -s "$image" ] || fail "run make $image first"
 [ "$(cat "$pru/name")" = 4a334000.pru ] || fail "expected AM335x PRU0"
 [ "$(cat "$pru/firmware")" = nerve-fw ] || fail "unexpected PRU0 firmware"
 [ "$(systemctl show nerve.service -p ActiveState --value)" = inactive ] ||
@@ -39,13 +64,13 @@ blank() {
         *) fail "unexpected PRU0 state" ;;
     esac
     # Both high disables output for either latch/OE assignment.
-    echo high > "$gpio/gpio60/direction"
     echo high > "$gpio/gpio61/direction"
+    echo high > "$gpio/gpio60/direction"
 }
 
 fw=$(mktemp /lib/firmware/nerve-pins.XXXXXX)
 trap 'rm -f "$fw"' EXIT
-cat pins.out > "$fw"
+cat "$image" > "$fw"
 trap 'exit 1' HUP INT TERM
 trap 'blank; echo nerve-fw > "$pru/firmware"; rm -f "$fw"' EXIT
 blank
@@ -54,5 +79,11 @@ for n in 44 45 46 47 51 $rgb; do
 done
 echo "${fw##*/}" > "$pru/firmware"
 echo start > "$pru/state"
-echo "Look for one or two vertical bars on each panel. J1 red, J3 green."
-sleep 13
+case "$mode" in
+    pins) echo "Count red bars on each panel. After a dark pause, compare the center to the two outer bars." ;;
+    pair) echo "Matched 30-second fade. The 250 ns half stays lit for two extra seconds." ;;
+    pulse) echo "2:1 reference, pause, then 4 x $((8 * width)) ns vs 32 x $width ns. Halves swap in each phase." ;;
+    fade) echo "30-second fade: rounding vs dithering at $width ns. Look for steps, shimmer and color shifts." ;;
+    smooth) echo "30-second fade: both halves dithered at $width ns. Watch the shadows and the final few seconds." ;;
+esac
+sleep "$duration"

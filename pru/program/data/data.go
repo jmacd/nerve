@@ -12,16 +12,19 @@ import (
 var rnd = rand.New(rand.NewSource(1333))
 
 func randValue() controller.Value {
-	return controller.Value(rnd.Intn(256))
+	return controller.Value(14 + rnd.Intn(100))
 }
 
 type Data struct {
-	Sliders       [8]controller.Value
-	KnobsRow1     [8]controller.Value
-	KnobsRow2     [8]controller.Value
-	KnobsRow3     [8]controller.Value
-	ButtonsRadio  int // 0-7
-	ButtonsToggle [8]bool
+	Sliders           [8]controller.Value
+	KnobsRow1         [8]controller.Value
+	KnobsRow2         [8]controller.Value
+	KnobsRow3         [8]controller.Value
+	ButtonsToggle     [8]bool
+	ButtonsToggleMod4 [8]int // 0-3
+
+	// Program number is internal to player.go
+	// ButtonsRadio      int // 0-7
 }
 
 func (d *Data) Init() {
@@ -30,6 +33,8 @@ func (d *Data) Init() {
 		d.KnobsRow1[i] = randValue()
 		d.KnobsRow2[i] = randValue()
 		d.KnobsRow3[i] = randValue()
+		d.ButtonsToggle[i] = false
+		d.ButtonsToggleMod4[i] = rnd.Intn(4)
 	}
 }
 
@@ -49,4 +54,9 @@ func LoadFontFace(path string, points float64) (font.Face, error) {
 		Size: points,
 	})
 	return face, nil
+}
+
+var StandardControls = []controller.Control{
+	// doesn't seem to work though
+	// xl.ControlKnobPanDevice[7],
 }

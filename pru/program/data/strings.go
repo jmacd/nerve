@@ -1,151 +1,141 @@
 package data
 
-const WelcomeText = `Open-Mic Game Night Welcome!
+const WelcomeText = `WIP
+
+Has bugs.
 ......
-THIS is a game, you will see,
-It runs on creativity.
-Press the buttons, you will get,
-a view into the Mandelbrot set.
-Picking colors, many ways,
-even Caspar Mayonnaise.
-Want to learn how this thing emits?
-(Color depth at least six bits?)
-Won't you agree, it's a fine spot?
-Does anyone want to build a robot?
-......
-If you feel this way as well,
-come on now, Show and Tell.
+1. Welcome
+2. Fractal
+3. Two colors
+4. C99
+5. Gradients
+6. Circle
+7. Open Mic
+`
+
+const LastPage = `
+Lightstep is the job I love
+where donuts rain down from above
+I trace all day and I slack all night ...
+still, something doesn't feel quite right.
+What I crave is a little break,
+where I eat great snacks and make mistakes.
+Come from near and come from far,
+all of us can be a star
+being different is ho we are
+and that's why we love Salad Bar.
 `
 
 const Manifesto = `
-Hackers Unite!
-...
-A "Hack Night" invitation.
-...
-Are you making something unique, or interesting?
-Interested in technology, computers, electronics?
-Tell us why and show us!  Come and see?
-...
-Does anyone want to build a modular synthesizer?
-Radio control car, boat, plane, other thing?
-Radio station?
-Reverse oscilliscope?
-...
-I turn MIDI signals into flashy lights.
-...
-2D game development.
-Pacman vs Blinky.
-...
-4-20mA current loop vs Modbus.
-...
-Do "Zephyr and Micropython" mean anything to you?
-Or, two BeagleConnect Freedom devices and no idea what I'm doing.
-...
-Cross compiling with Bazel :emoji:
-...
-The Caspar Water open source software stack
-...
-Do you have a logic analyzer?
-The other six panels want to talk.
-...
-Autonomous Scarecrow, and other projects.
-...
+void main(void) {
+  reset_hardware_state();
+
+  wait_for_virtio_ready();
+
+  control_t *ctrl = setup_controls();
+
+  setup_transport();
+
+  setup_dma_channel_zero();
+
+  init_test_buffer();
+
+  frame_banks[0] = (dbl_pixel_t *)(resourceTable.framebufs.pa);
+  frame_banks[1] = (dbl_pixel_t *)(resourceTable.framebufs.pa + FRAMEBUF_BANK_SIZE);
+
+  local_banks[0] = (dbl_pixel_t *)0x10000;
+  local_banks[1] = (dbl_pixel_t *)0x11000;
+
+  uint32_t unused;
+
+  // Fill the first bank.
+  start_dma(0, 1, FRAMEBUF_FRAMES_PER_BANK - 1, FRAMEBUF_PARTS_PER_FRAME - 1);
+  wait_dma(&unused);
+
+  // For two banks
+  uint32_t localIndex = 0;
+  uint32_t currentBank = 0;
+  while (1) {
+    // For 256 frames per bank
+    uint32_t frame;
+    uint32_t restart_signaled = 0;
+
+    for (frame = 0; frame < FRAMEBUF_FRAMES_PER_BANK; frame++) {
+      uint32_t row = 0;
+      uint32_t part;
+
+      // For 4 parts per frame
+      for (part = 0; part < FRAMEBUF_PARTS_PER_FRAME; part++) {
+
+        dbl_pixel_t *pixptr = local_banks[localIndex];
+
+        localIndex ^= 1;
+
+        // Start a DMA to fill the next local bank.
+        currentBank = start_dma(localIndex, currentBank, frame, part);
+
+        // For 4 scans per part
+        uint32_t scan;
+        for (scan = 0; scan < FRAMEBUF_SCANS_PER_PART; scan++, row++) {
+
+          uint32_t pix;
+          // For 64 pixels width
+          for (pix = 0; pix < 64; pix++) {
+
+            // Set 2 pixels
+            setPix(pixptr++);
+            toggleClock();
+          }
+
+          latchRows(row);
+
+          // Slow down to see what's happening.
+          // __delay_cycles(10000000);
+        }
+        wait_dma(&restart_signaled);
+      }
+
+      ctrl->framecount++;
+    }
+
+    if (restart_signaled != 0) {
+      send_to_arm();
+    }
+  }
+}
 `
 
-const Technical = `THIS device is a Beaglebone Black (BBB)
-single board computer, an open hardware design based on the Texas
-Instruments am3358 "system on a chip" (SoC), it's an $80 computer with
-2x46 pins for connecting "capes" , which are 3rd party expansion
-boards.
+const Technical = `THIS device is a Beaglebone Black single board
+computer, an based on the Texas Instruments am3358 system on a chip.
+Among other things, it has two 200MhZ real-time microcontrollers
+called PRUs ("Programmable Realtime Units") which run alongside the
+Linux/ARM based system.
 
-The Beaglebone Black is in the same category as the Rasperry Pi, but
-with a more industrial focus.  The thing about this am335x chip and
-its relatives, what sets it apart for this this application, is a
-secondary micro controller called the Programmable Realtime Unit, or
-PRU.
+Like all good embedded environments, the Hello World of PRU
+programming is to flash an LED panel.  Some call this bit banging, I
+don't mind.
 
-There are two PRU micro controllers on the Beaglebone Black.  Unlike the
-main CPU on the device, the PRU executes a single instruction at a
-time, with a predictable five nanosecond cycle time.  That's 200
-megahertz.  PRUs can be programmed in C or assembly code, but firmware
-"text" is limited to 8 kilobytes, so PRU programs must be extremely
-small.
+The HUB75 LED panels have 6 data pins each (2 Red, 2 Green, 2 Blue),
+conveying two pixels per clock.  They are 32-lane, 64-long shift
+registers.  There are two active scan-lines, meaning 1/16 of the panel
+is lighted at any moment.  The PRU "clocks out" 16 pixels in parallel,
+2 per panel, by modulating 4 address lines, and CLOCK, LATCH, and
+ENABLE signals.  The software is actually rendering 8 panels, but I
+can only get two working (because electricity).
 
-The two PRUs share access to 20 kilobytes of local memory, which can
-be read in several deterministic cycles, and the PRUs have access to
-other parts of the system on a chip, such as the general purpose I/O
-controller, the pulse width modulation controller, the analog to
-digital controller, and so on.
+The board is configured with the necessary 48+4+3=55 GPIO pins.  The chip
+features 4 32-bit GPIO banks, but not all of the pins are available,
+so it requires writing all 4 GPIO banks to cover the 55 pins.
 
-Here, the cape is a variant of the "Octoscroller", which supports up
-to 8 LED panels.  These panels use an interface called "HUB75".
-Ordinarily, they would be used to make "video walls", with panels
-controlled by custom hardware.  These panels are 32x64 pixels each,
-and there are two in the current installation, for a total of 4096
-pixels.  There ought to be four times as many, 16384 pixels, but after
-two panels something electrical goes wrong.
+Then: 16 8-bit bytes define 16 3-bit pixels.  It takes 64 of these to
+complete a pair of scan-lines (1024 bytes).  It takes 16 of those to
+complete a frame (16KiB).  The ARM processor constructs a frame buffer
+sequence of 64 frames (1MiB) encoding 6-bits of color.
 
-The panels feature simple red, green, and blue LEDs, one of each color
-per pixel.  By modulating pins of the HUB75 connector, an application
-can set each pixel off or on at full brightness.  The panel uses what
-is called a "1/16 scan" design, meaning at any moment in time, only
-one out of 16 pixels can be on.  The appearance of brightness and
-color control is because our eyes are slow and the PRU is fast.
+Here, a single PRU has allcoated 12KiB of fast local data memory and
+configured Direct Memory Access controller to copy the frame buffer
+through local memory 4KiB at a time, again double-buffering.
 
-The am3358 organizes its general purpose output pins in four 32-bit
-"banks", meaning it can modulate all pins by writing only four 32-bit
-"words" to four special addresses.
-
-Each 32x64 panel is organized as 16 pairs of 64-long scan lines
-a.k.a. "shift registers".  There are four address lines to select the
-current scan line pair, CLOCK, LATCH, ENABLE pins, and six pins
-corresponding with the pair of red, green, and blue pixels.
-
-The hardware or software is meant to rapidly cycle through each of the
-16 scan line pairs, writing 64 pixels pairs per scan line per pass.
-Imagine there are eight panels, not two.  It takes four 32-bit words
-to encode a pair of pixel values for all panels, or 16 bytes.  It
-takes 64 of those to complete a single scan line, or 1024 bytes.  It
-takes 16 of those to complete a whole frame, which is 16 kilobytes.
-But with only 6144 bytes of information per frame, the frame has 37.5%
-information density.
-
-To generate colors other than red, green, and blue, the program has to
-repeatedly draw frames that average to the target color at each pixel.
-To accomplish this, a program running on the main processor (a 1 GhZ
-ARM chip) computes a sequence of 256 frames, occupying four megabytes.
-In order to facilitate smooth updates, it "double buffers" into two of
-these. In total, there are 8 megabytes of dedicated video memory.
-
-The PRU is able to write approximately 1600 frames per second, but
-this wasn't easy.  The PRU has only a small amount of memory that with
-fast, predictable access.  For the panel to project uniform
-brightness, we need latency to be predictable.
-
-The PRU program sets up two small buffers in local memory and
-configures special hardware called the Direct Memory Access (DMA)
-controller to copy one section of a time into alternating buffers.
-While the PRU writes the current buffer in local memory, the DMA fills
-the next local buffer from main memory.  You'll notice there is some
-glitchiness -- it gets worse the busier the main CPU is -- this
-results from contention on the memory bus, and it can probably be
-fixed with better DMA programming.
-
-The animation is generated using an open-source software renderer with
-a simple program written in Golang.  Software rendering isn't fast
-enough for most purposes, but at least we're not talking about OpenGL
-here.
-
-The attached MIDI device simply provides knobs and sliders to the
-application, though it brings in some gnarly dependencies.  TL;DR
-"libalsa".  Ugh.  This had to be cross compiled on a bigger machine,
-for silly reasons involving Cmake.
-
-The ARM chip is not very powerful, compared with my Apple MacBook,
-currently running the animation.  A protocol called ArtNet is used to
-send frames from the MacBook to the BeagleBone, just something I had
-used in the past.
-
-There you have it -- its name is "nerve" -- find me at github.com
-jmacd/nerve.
+It's glitchy, but when you're entertaining 8 year olds that's a
+feature.  The DMA program could be better.  This is a lot of fun.
 `

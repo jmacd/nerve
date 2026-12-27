@@ -4,6 +4,8 @@ import (
 	"image"
 
 	"github.com/fogleman/gg"
+	"github.com/jmacd/launchmidi/launchctl/xl"
+	"github.com/jmacd/launchmidi/midi/controller"
 	"github.com/jmacd/nerve/pru/program/data"
 	"github.com/lucasb-eyer/go-colorful"
 )
@@ -13,6 +15,10 @@ type Panes struct {
 
 func New() *Panes {
 	return &Panes{}
+}
+
+func (p *Panes) Inputs() []controller.Control {
+	return append(data.StandardControls, xl.ControlKnobSendA[0:3]...)
 }
 
 func (c *Panes) setColor(ggctx *gg.Context, data *data.Data, x, y, z float64) {

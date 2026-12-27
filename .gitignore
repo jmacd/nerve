@@ -4,6 +4,10 @@
 *.dll
 *.so
 *.dylib
+/experiments/pins/*.obj
+/firmware/*.obj
+/firmware/*.map
+/firmware/gradient
 
 # Test binary, built with `go test -c`
 *.test
@@ -13,3 +17,6 @@
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
+
+# Local files from the original checkout
+/archive/local/

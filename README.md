@@ -1,5 +1,177 @@
 # Nerve
 
-Hack project involving a Novation MIDI controller and a BeagleBone Black, an Octoscroller cape and some HUB75 32x64 LED panels.
+Nerve is an experiment in slow animation, ambient artwork, and signage on
+HUB75 LED panels, inspired by [Fadecandy](https://scanlime.org/2013/11/fadecandy-easier-tastier-and-more-creative-led-art/).
 
-![It worked once.](it_worked_once.jpg)
+The goal is a thirty-second fade from black so smooth you can't tell when
+the LEDs first turn on.
+
+## What matters
+
+Color fidelity, smooth gradients, and steady light at low intensities come
+first. We can trade peak brightness and animation speed for those qualities.
+Even when the artwork changes slowly, the panels need to refresh quickly.
+
+The challenge is to see how far we can push a BeagleBone Black and an
+Octoscroller cape. For now we're experimenting on the original Debian image.
+
+## Two-PRU animation
+
+The [gradient](cmd/gradient/main.go) draws into a 64x64
+[`display.Frame`](display/display.go) of linear RGB16 pixels, indexed
+`frame[y][x]`. Change `draw` to try another animation. Go sends 20 frames
+per second; the PRUs refresh and dither the display independently.
+
+### Run the installed gradient
+
+From your Mac, run the copy already built on `nervekit`:
+
+```sh
+ssh debian@nervekit 'cd ~/nerve-lab-0008 && sh run.sh gradient'
+```
+
+The gradient runs for 30 seconds, prints timing statistics, then blanks
+the panels and stops both PRUs. To check panel alignment for 15 seconds:
+
+```sh
+ssh debian@nervekit 'cd ~/nerve-lab-0008 && sh run.sh layout'
+```
+
+Look for one continuous white diagonal from top left to bottom right,
+with groups of 1, 2, 3 and 4 green bars across the top.
+
+After a reboot, the old service starts the checkerboard. Stop it and run
+the [pin experiment](#visual-lab) before starting the gradient again:
+
+```sh
+ssh -t debian@nervekit 'sudo systemctl stop nerve.service && cd ~/nerve-lab-0007 && sh run.sh pins'
+```
+
+### Build and run a new copy
+
+These commands use `~/nerve-display` so the installed lab stays intact.
+On the host, build the ARM program and copy it with the firmware sources:
+
+```sh
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o firmware/gradient ./cmd/gradient
+ssh debian@nervekit 'mkdir -p ~/nerve-display'
+scp firmware/gradient firmware/Makefile firmware/*.c firmware/*.h \
+    firmware/slots.cmd firmware/run.sh debian@nervekit:nerve-display/
+```
+
+On the BeagleBone, use the J1/J2 setup verified in the visual lab below.
+Both PRUs must be offline, `nerve.service` stopped and GPIO7 and GPIO20
+set to input. The pin experiment leaves the board in this state.
+
+```sh
+cd ~/nerve-display
+make
+sh run.sh dark      # check frame delivery and timing with black pixels
+sh run.sh layout    # inspect panel order for 15 seconds
+sh run.sh gradient  # watch the moving gradient for 30 seconds
+```
+
+### Data flow
+
+- Go sends each 24 KiB frame in 64 numbered RPMsg packets. PRU1 writes
+  the inactive DDR buffer and changes buffers only at the next scan boundary.
+  `Present` waits for PRU0 to display the last row before returning.
+- [PRU1](firmware/prepare.c) uses 12 KiB of shared RAM for one fractional
+  remainder per color channel. It maps RGB16 into the lab's low-light
+  range (12 effective input bits), dithers each refresh and prepares
+  five bitplanes for the next row address.
+- [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
+  words in its local RAM. It shifts while blanked and exposes for 1, 2,
+  4, 8 and 16 microseconds. At 200 Hz each row has 312.5 microseconds.
+  Preparation overlaps scanning; extra wait time is spent in darkness.
+
+The launcher reports timing and restores the previous firmware selections
+with both PRUs stopped. Keep sending frames even for still images: the
+scanner blanks after two seconds without a new upload.
+
+## Visual lab
+
+Two 64x32 panels make a 64x64 display. The [lab](experiments/pins/)
+runs directly on PRU0 using the original board's Cape Universal setup,
+TI compiler and PRU support package. It expects the GPIOs configured by
+the original startup script. Leave the wiring alone during a run.
+
+On that board, from `experiments/pins`:
+
+```sh
+sudo systemctl stop nerve.service
+make pins.out lab
+sh run.sh pins
+```
+
+Count the red bars on each panel to identify its socket. After a dark
+pause, compare the wide center bar to the two narrow outer bars. The
+brighter pattern identifies the latch: holding output enable high blanks
+the panel, while holding the latch high leaves the same pixels visible.
+
+| Brighter pattern | Latch | Output enable |
+| --- | --- | --- |
+| Wide center bar | P9-12 | P8-26 |
+| Two outer bars | P8-26 | P9-12 |
+
+Our display showed one bar on the left (J1), two on the right (J2),
+then a brighter center. The color experiments use that mapping, which
+agrees with the [Octoscroller v1 pin map](archive/cmd/mkmap/fpp-octo.json).
+The [original firmware](archive/pru/nerve.c) names the controls in reverse.
+If the mapping differs or the result is unclear, stop here.
+
+### Color and timing
+
+Run one command at a time. For `smooth`, `fade` and `pulse`, the last
+argument is the shortest programmed delay in ns: `125`, `250` (default),
+`500`, or `1000`. Actual light output also depends on GPIO and panel timing.
+
+| Command | What to watch for in the red, green, blue and white bands |
+| --- | --- |
+| `sh run.sh smooth 1000` | Our starting point for animation: a 30-second fade with dithering across both panels. |
+| `sh run.sh pair` | Compare dithered 250 ns and 1000 ns steps on each panel at the same target brightness. The 250 ns half stays lit for two extra seconds at the end. |
+| `sh run.sh fade 1000` | One half of each panel rounds to whole steps. The other spreads the fractional light over pixels and refreshes. Look for steps and shimmer. |
+| `sh run.sh pulse 250` | A 2:1 brightness reference, then a dark pause. Compare four long pulses to 32 short pulses of equal total commanded time. The halves swap in each phase. |
+
+Each run blanks the display and leaves PRU0 stopped with `nerve-fw`
+selected. The old service remains enabled at boot.
+
+### What to keep for animation
+
+Use **1000 ns with dithering** as the starting point on these panels.
+At 1000 ns the rounded fade stepped visibly. Dithering made the fade
+much smoother, with some shimmer near the bright end of the comparison.
+
+Both full-panel dithered fades looked good, but the 1000 ns run was
+brighter: it ramps to 16 microseconds per refresh, compared with 4 for
+the 250 ns run. In `pair`, both halves share a seven-plane refresh cycle
+and the same 16-microsecond peak. The 250 ns half, which also uses the
+two shortest exposures, looked glitchy on the repeat. The cause is open.
+
+The [standard fade](experiments/pins/color.c) uses five bitplanes with exposure
+weights 1, 2, 4, 8 and 16. It exercises just the low end, from zero to
+16 units with eight fractional bits. A 16x16 patch spreads its rounding
+errors across 256 starting phases. The phases advance **every display
+refresh**, even when the requested color stays the same.
+
+For animation, keep the artwork's high-precision RGB values separate
+from the GPIO words used for display. The scan engine needs to keep
+dithering between artwork updates. Replaying a single rounded frame
+would freeze the dither pattern. Shift and latch with the LEDs blanked
+so time spent preparing data doesn't add light to a row.
+
+## Wiring notes
+
+Shut down the BeagleBone and disconnect power from both board and panels
+before changing any wiring. Record the cape revision, panel model, input
+connector and power supply rating so we can change one thing at a time.
+
+P9-41 and P9-42 each connect to two processor pads. When using GPIO116
+and GPIO114 for panel data, leave GPIO20 and GPIO7 as inputs. The lab
+launcher does this; rebooting restores the old service's conflicting
+output settings.
+
+## Archive
+
+The [original project](archive/) is preserved as it was at `3ce5fcc`.
+Its firmware, Go programs, and deployment scripts are historical references.

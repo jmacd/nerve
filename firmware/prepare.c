@@ -1,0 +1,171 @@
+// PRU1 receives artwork, accumulates fractional light and prepares the
+// GPIO words for PRU0. It never touches the GPIO registers.
+#include "pipeline.h"
+#include "resources.h"
+#include <am335x/pru_cfg.h>
+#include <am335x/pru_ctrl.h>
+#include <am335x/pru_intc.h>
+#include <pru_rpmsg.h>
+#include <string.h>
+
+volatile register uint32_t __R31;
+
+static volatile Pipeline *const pipe = (volatile Pipeline *)0x2800;
+
+typedef struct {
+  uint8_t r, g, b;
+} Error;
+
+// All 12 KiB of PRUSS shared RAM: one byte per physical color channel.
+static Error (*const errors)[CLOCKS][LANES] = (Error (*)[CLOCKS][LANES])0x10000;
+typedef char CheckErrorSize[ROWS * sizeof(*errors) == 0x3000 ? 1 : -1];
+
+#define TO_ARM 18
+#define FROM_ARM 19
+#define PORT 31
+#define CHUNK 16
+#define PACKETS (ROWS * CLOCKS / CHUNK)
+
+static struct pru_rpmsg_transport transport;
+static union {
+  uint8_t bytes[RPMSG_MESSAGE_SIZE];
+  struct {
+    uint32_t sequence;
+    Column column[CHUNK];
+  } packet;
+} payload;
+
+static void connect(void) {
+  char name[RPMSG_NAME_SIZE] = "rpmsg-pru";
+  volatile uint8_t *status = &resources.rpmsg.status;
+  int16_t result;
+  CT_INTC.SICR_bit.STS_CLR_IDX = FROM_ARM;
+  while (!(*status & 4)) {} // VIRTIO_CONFIG_S_DRIVER_OK
+  if (pru_rpmsg_init(&transport, &resources.tx, &resources.rx, TO_ARM, FROM_ARM)
+      != PRU_RPMSG_SUCCESS) __halt();
+  do {
+    result = pru_rpmsg_channel(RPMSG_NS_CREATE, &transport, name, PORT);
+  } while (result == PRU_RPMSG_NO_BUF_AVAILABLE);
+  if (result != PRU_RPMSG_SUCCESS) __halt();
+}
+
+static void seed(void) {
+  unsigned row, x, lane;
+  for (row = 0; row < ROWS; row++) {
+    for (x = 0; x < CLOCKS; x++) {
+      for (lane = 0; lane < LANES; lane++) {
+        Error *e = &errors[row][x][lane];
+        e->r = e->g = e->b = x * 149 + row * 16 + lane * 128;
+      }
+    }
+  }
+}
+
+// RGB16 full scale maps to just under 16 us, the tested low-light range.
+static inline unsigned dither(uint16_t value, uint8_t *error) {
+  unsigned sum = (value >> 4) + *error;
+  *error = (uint8_t)sum;
+  return sum >> 8;
+}
+
+static InputRow input;
+
+static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) {
+  unsigned x, bit, lane;
+  memcpy(&input, src, sizeof(input));
+  for (x = 0; x < CLOCKS; x++) {
+    unsigned r[LANES], g[LANES], b[LANES];
+    for (lane = 0; lane < LANES; lane++) {
+      const RGB *p = &input.column[x].lane[lane];
+      Error *e = &errors[row][x][lane];
+      r[lane] = dither(p->r, &e->r);
+      g[lane] = dither(p->g, &e->g);
+      b[lane] = dither(p->b, &e->b);
+    }
+    for (bit = 0; bit < PLANES; bit++) {
+#define PIN(value, pin) ((((value) >> bit) & 1u) << (pin))
+      out->plane[bit][x].bank0 =
+          PIN(r[1], 23) | PIN(b[1], 26) | PIN(r[2], 27) | PIN(b[2], 22);
+      out->plane[bit][x].bank2 =
+          PIN(r[0], 2) | PIN(g[0], 3) | PIN(b[0], 5) | PIN(g[1], 4) |
+          PIN(g[2], 1) | PIN(r[3], 22) | PIN(g[3], 23) | PIN(b[3], 24);
+#undef PIN
+    }
+  }
+}
+
+static void reply(uint16_t peer, uint32_t frame, uint32_t maxPrep, uint32_t fault) {
+  uint32_t stats[6];
+  stats[0] = frame;
+  stats[1] = pipe->consumed / ROWS;
+  stats[2] = pipe->late;
+  stats[3] = pipe->maxRow;
+  stats[4] = maxPrep;
+  stats[5] = fault;
+  if (pru_rpmsg_send(&transport, PORT, peer, stats, sizeof(stats)) != PRU_RPMSG_SUCCESS)
+    __halt();
+}
+
+int main(void) {
+  Frame *banks = (Frame *)resources.frames.pa;
+  uint32_t packet = 0, active = 0, next = 0, maxPrep = 0;
+  unsigned pending = 0, awaiting = 0;
+  uint16_t peer = 0, dst, len;
+  CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
+  seed();
+  connect();
+  if (!banks) __halt();
+
+  for (;;) {
+    if (pipe->fault) {
+      if (peer) reply(peer, active, maxPrep, pipe->fault);
+      __halt();
+    }
+    if (awaiting && pipe->shown == packet / PACKETS) {
+      reply(peer, active, maxPrep, 0);
+      awaiting = 0;
+    }
+    if (__R31 & BIT(31)) {
+      CT_INTC.SICR_bit.STS_CLR_IDX = FROM_ARM;
+      pending = 1;
+    }
+    // Consume at most one fragment between rows, draining coalesced kicks
+    // while the two output slots are full.
+    if (pending && !awaiting) {
+      int16_t result = pru_rpmsg_receive(&transport, &peer, &dst, payload.bytes, &len);
+      if (result == PRU_RPMSG_NO_BUF_AVAILABLE) {
+        pending = 0;
+      } else if (result != PRU_RPMSG_SUCCESS) {
+        __halt();
+      } else {
+        unsigned offset = packet % PACKETS;
+        if (len != sizeof(payload.packet) || payload.packet.sequence != packet) {
+          reply(peer, active, maxPrep, 4);
+          __halt();
+        }
+        memcpy((uint8_t *)&banks[(active + 1) & 1] + offset * sizeof(payload.packet.column),
+               payload.packet.column, sizeof(payload.packet.column));
+        packet++;
+        if (packet % PACKETS == 0) awaiting = 1;
+      }
+    }
+    if (next - pipe->consumed == 2) {
+      __delay_cycles(100);
+      continue;
+    }
+    if (next % ROWS == 0 && awaiting) active = packet / PACKETS;
+    if (active) {
+      unsigned row = next % ROWS;
+      volatile OutputRow *out = &pipe->slot[next & 1];
+      uint32_t cycles;
+      PRU1_CTRL.CTRL_bit.CTR_EN = 0;
+      PRU1_CTRL.CYCLE = 0;
+      PRU1_CTRL.CTRL_bit.CTR_EN = 1;
+      prepare(out, &banks[active & 1].row[row], row);
+      cycles = PRU1_CTRL.CYCLE;
+      if (cycles > maxPrep) maxPrep = cycles;
+      out->frame = active;
+      pipe->produced = ++next;
+    }
+  }
+}

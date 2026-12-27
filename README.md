@@ -15,6 +15,57 @@ Even when the artwork changes slowly, the panels need to refresh quickly.
 The challenge is to see how far we can push a BeagleBone Black and an
 Octoscroller cape. For now we're experimenting on the original Debian image.
 
+## Two-PRU animation
+
+The [gradient](cmd/gradient/main.go) draws into a 64x64
+[`display.Frame`](display/display.go) of linear RGB16 pixels, indexed
+`frame[y][x]`. Change `draw` to try another animation. Go sends 20 frames
+per second; the PRUs refresh and dither the display independently.
+
+On the host, build the ARM program and copy it with the firmware sources:
+
+```sh
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o firmware/gradient ./cmd/gradient
+ssh debian@nervekit 'mkdir -p ~/nerve-display'
+scp firmware/gradient firmware/Makefile firmware/*.c firmware/*.h \
+    firmware/slots.cmd firmware/run.sh debian@nervekit:nerve-display/
+```
+
+On the BeagleBone, use the J1/J2 setup verified in the visual lab below.
+Both PRUs must be offline, `nerve.service` stopped and GPIO7 and GPIO20
+set to input. The pin experiment leaves the board in this state.
+
+```sh
+cd ~/nerve-display
+make
+sh run.sh dark      # check frame delivery and timing with black pixels
+sh run.sh layout    # inspect panel order for 15 seconds
+sh run.sh gradient  # watch the moving gradient for 30 seconds
+```
+
+The layout pattern should show one continuous white diagonal from top left
+to bottom right, with groups of 1, 2, 3 and 4 green bars across the top.
+The first gradient run showed a jump at the seam. The revised mapping in
+`display.Present` needs a visual check with this pattern.
+
+### Data flow
+
+- Go sends each 24 KiB frame in 64 numbered RPMsg packets. PRU1 writes
+  the inactive DDR buffer and changes buffers only at the next scan boundary.
+  `Present` waits for PRU0 to display the last row before returning.
+- [PRU1](firmware/prepare.c) uses 12 KiB of shared RAM for one fractional
+  remainder per color channel. It maps RGB16 into the lab's low-light
+  range (12 effective input bits), dithers each refresh and prepares
+  five bitplanes for the next row address.
+- [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
+  words in its local RAM. It shifts while blanked and exposes for 1, 2,
+  4, 8 and 16 microseconds. At 200 Hz each row has 312.5 microseconds.
+  Preparation overlaps scanning; extra wait time is spent in darkness.
+
+The launcher reports timing and restores the previous firmware selections
+with both PRUs stopped. Keep sending frames even for still images: the
+scanner blanks after two seconds without a new upload.
+
 ## Visual lab
 
 Two 64x32 panels make a 64x64 display. The [lab](experiments/pins/)

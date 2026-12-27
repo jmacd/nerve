@@ -1,0 +1,108 @@
+// PRU0 is the only writer of the panel GPIOs.
+#include "pipeline.h"
+#include <am335x/pru_cfg.h>
+#include <am335x/pru_ctrl.h>
+
+#pragma DATA_SECTION(pipe, ".pipeline")
+static volatile Pipeline pipe;
+
+static volatile uint32_t *const gpio0 = (volatile uint32_t *)0x44e07000;
+static volatile uint32_t *const gpio1 = (volatile uint32_t *)0x4804c000;
+static volatile uint32_t *const gpio2 = (volatile uint32_t *)0x481ac000;
+
+#define CLEAR (0x190 / 4)
+#define SET (0x194 / 4)
+#define CLOCK BIT(19)
+#define ADDRESS (15u << 12)
+#define LATCH BIT(28)
+#define BLANK BIT(29)
+#define DATA0 (BIT(22) | BIT(23) | BIT(26) | BIT(27))
+#define DATA2 (BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5) | BIT(22) | BIT(23) | BIT(24))
+
+static void shift(const volatile Pixel *pixels) {
+  unsigned x;
+  for (x = 0; x < CLOCKS; x++) {
+    uint32_t a = pixels[x].bank0 & DATA0;
+    uint32_t b = pixels[x].bank2 & DATA2;
+    gpio0[CLEAR] = DATA0 ^ a;
+    gpio2[CLEAR] = DATA2 ^ b;
+    gpio0[SET] = a;
+    gpio2[SET] = b;
+    __delay_cycles(10);
+    gpio1[SET] = CLOCK;
+    __delay_cycles(10);
+    gpio1[CLEAR] = CLOCK;
+    __delay_cycles(10);
+  }
+  gpio1[SET] = LATCH;
+  __delay_cycles(40);
+  gpio1[CLEAR] = LATCH;
+  __delay_cycles(40);
+}
+
+// No memory reads, polling or row preparation while the LEDs are enabled.
+#define DISPLAY(n) do {                         \
+  shift(row->plane[n]);                         \
+  gpio1[CLEAR] = BLANK;                         \
+  __delay_cycles(200u << (n));                  \
+  gpio1[SET] = BLANK;                           \
+  __delay_cycles(40);                           \
+} while (0)
+
+static void reset_timer(void) {
+  PRU0_CTRL.CTRL_bit.CTR_EN = 0;
+  PRU0_CTRL.CYCLE = 0;
+  PRU0_CTRL.CTRL_bit.CTR_EN = 1;
+}
+
+int main(void) {
+  uint32_t next = 0, frame = 0, idle = 0;
+  CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
+  gpio1[SET] = BLANK;
+  gpio1[CLEAR] = LATCH | CLOCK;
+  pipe.produced = pipe.consumed = pipe.shown = 0;
+  pipe.late = pipe.maxRow = pipe.fault = 0;
+
+  // The launcher starts PRU0 before PRU1. Stay blank until the first upload.
+  while (!pipe.produced) {}
+  for (;;) {
+    const volatile OutputRow *row = &pipe.slot[next & 1];
+    unsigned address = next % ROWS;
+    uint32_t cycles;
+    reset_timer();
+    while (next == pipe.produced && PRU0_CTRL.CYCLE < 20000000u) {}
+    if (next == pipe.produced) {
+      pipe.fault = 1; // No new row for 100 ms.
+      break;
+    }
+    if (address == 0) {
+      if (row->frame != frame) idle = 0;
+      frame = row->frame;
+    }
+    if (row->frame != frame) {
+      pipe.fault = 2; // Never scan a torn frame.
+      break;
+    }
+    gpio1[CLEAR] = ADDRESS;
+    gpio1[SET] = address << 12;
+    DISPLAY(0);
+    DISPLAY(1);
+    DISPLAY(2);
+    DISPLAY(3);
+    DISPLAY(4);
+    pipe.consumed = ++next;
+    if (address == ROWS - 1) pipe.shown = frame;
+
+    cycles = PRU0_CTRL.CYCLE;
+    if (cycles > pipe.maxRow) pipe.maxRow = cycles;
+    if (cycles > ROW_CYCLES) pipe.late++;
+    while (PRU0_CTRL.CYCLE < ROW_CYCLES) {}
+    idle += PRU0_CTRL.CYCLE;
+    if (idle >= 400000000u) {
+      pipe.fault = 3; // No new artwork for two seconds.
+      break;
+    }
+  }
+  gpio1[SET] = BLANK;
+  __halt();
+}

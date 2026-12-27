@@ -5,6 +5,9 @@
 *.so
 *.dylib
 /experiments/pins/*.obj
+/firmware/*.obj
+/firmware/*.map
+/firmware/gradient
 
 # Test binary, built with `go test -c`
 *.test

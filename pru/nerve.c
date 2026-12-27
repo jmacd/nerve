@@ -139,6 +139,7 @@ struct pru_irq_rsc my_irq_rsc = {
     0, /* type = 0 */
     4, /* number of system events being mapped */
     {
+        // Entries are: Event, Channel, Host
         // Interrupts from the ARM (virtio).
         {SYSEVT_ARM_TO_PRU, 0, HOST_INTERRUPT_CHANNEL_ARM_TO_PRU},
 

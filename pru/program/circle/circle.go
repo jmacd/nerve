@@ -4,6 +4,7 @@ import (
 	"image"
 
 	"github.com/fogleman/gg"
+	"github.com/jmacd/launchmidi/launchctl/xl"
 	"github.com/jmacd/launchmidi/midi/controller"
 	"github.com/jmacd/nerve/pru/program/data"
 )
@@ -16,7 +17,7 @@ func New() *Circle {
 }
 
 func (c *Circle) Inputs() []controller.Control {
-	return data.StandardControls
+	return append(data.StandardControls, xl.ControlKnobSendA[0:3]...)
 }
 
 func (c *Circle) Draw(data *data.Data, img *image.RGBA) {

@@ -76,7 +76,7 @@ func New(inp controller.Input) *Player {
 	p.programs[4] = openmic.New(data.Technical, false)
 	p.programs[5] = gradient.New()
 	p.programs[6] = circle.New()
-	p.programs[7] = openmic.New("", true)
+	p.programs[7] = openmic.New(data.LastPage, true)
 
 	p.pnum = 1
 	p.setProgram(0)

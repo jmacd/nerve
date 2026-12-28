@@ -135,3 +135,48 @@ delivery stayed about the same (99.7 vs. 99.4 fps). We gained nearly
 100 us per row for PRU1. PRU0 now takes longer than PRU1 at their
 observed maxima, so the scanner is the next place to look for a higher
 refresh rate.
+
+## 2026-12-28 — Write changes to the data pins
+
+PRU0 clocks 64 columns on each of five planes. The original loop issued
+four data writes and two clock writes per column, even when two adjacent
+columns were identical.
+
+We tried a hardware loop in PRU assembly. It loaded the two GPIO words
+together, kept the masks in registers and prepared the next column while
+the clock was low. It still issued all six writes. The mean on black
+frames went from 196.8 to 197.2 us per row. We dropped the assembly.
+
+Instead, [the C loop](firmware/scan.c) establishes every data pin on
+the first column of each plane. After that it sends a CLEAR only for
+falling bits and a SET only for rising bits. We keep all 64 clock pulses
+and the original programmed delays. The time saved is spent blanked.
+
+We compared the two C loops with output enable held high. A temporary
+scanner timed the row before the wait for the 312.5 us deadline. For the
+fixed patterns we averaged 256 rows. For the spirals we used a running
+average over the 30-second animation with the ticker off and no MIDI.
+
+| Mean PRU0 time per row (us) | Original (`3422462`) | Changes only |
+| --- | ---: | ---: |
+| All black | 196.8 | 142.3 |
+| Complementary pin patterns, four columns each | 196.8 | 148.5 |
+| Complementary pin patterns, one column each | 196.8 | 197.2 |
+| Spirals | 196.7 | 149.4 |
+
+The spirals took 24% less PRU0 time, saving 47.3 us per row. Both runs
+delivered 21.3 artwork fps at 199.9 Hz with zero late rows. Alternating
+the pins every column still needs all four data writes, so we kept the
+200 Hz target. Black frames alone now overstate the available margin.
+
+On the BeagleBone's ARM we ran the selected `shift` function against
+simulated registers for all 4,096 by 4,096 transitions of the 12 data
+lines. The values at the clock edges, pin masks, clock count and latch
+sequence matched. The normal scanner is installed in `nerve-lab-0014`;
+`nerve-lab-0012` has the original loop with the same Go and PRU1 binaries.
+
+We then watched both patterns on the panels with the normal scanner.
+The white diagonal crossed the seam and the green bars counted up from
+one to four. The spirals looked clean with MIDI enabled. Both runs held
+20.0 artwork fps and 199.9 Hz refresh with zero late rows. The longest
+row took 143.6 us for layout and 152.9 us for spirals.

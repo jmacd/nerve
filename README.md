@@ -143,8 +143,9 @@ Untouched controls keep following the original animation.
   range (12 effective input bits), dithers each refresh and prepares
   five bitplanes for the next row address.
 - [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
-  words in its local RAM. It shifts while blanked and exposes for 1, 2,
-  4, 8 and 16 microseconds. At 200 Hz each row has 312.5 microseconds.
+  words in its local RAM. While blanked it clocks every column, writing
+  only the data lines that change after the first column. It exposes for
+  1, 2, 4, 8 and 16 microseconds. At 200 Hz each row has 312.5 microseconds.
   Preparation overlaps scanning; extra wait time is spent in darkness.
 
 The launcher reports timing and restores the previous firmware selections

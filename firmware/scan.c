@@ -21,13 +21,23 @@ static volatile uint32_t *const gpio2 = (volatile uint32_t *)0x481ac000;
 
 static void shift(const volatile Pixel *pixels) {
   unsigned x;
+  // The first clock must establish every data line. Thereafter only
+  // write a bank when at least one of its lines needs that transition.
+  uint32_t high0 = DATA0, high2 = DATA2;
+  uint32_t low0 = DATA0, low2 = DATA2;
   for (x = 0; x < CLOCKS; x++) {
     uint32_t a = pixels[x].bank0 & DATA0;
     uint32_t b = pixels[x].bank2 & DATA2;
-    gpio0[CLEAR] = DATA0 ^ a;
-    gpio2[CLEAR] = DATA2 ^ b;
-    gpio0[SET] = a;
-    gpio2[SET] = b;
+    uint32_t clear0 = high0 & ~a, clear2 = high2 & ~b;
+    uint32_t set0 = low0 & a, set2 = low2 & b;
+    if (clear0) gpio0[CLEAR] = clear0;
+    if (clear2) gpio2[CLEAR] = clear2;
+    if (set0) gpio0[SET] = set0;
+    if (set2) gpio2[SET] = set2;
+    high0 = a;
+    high2 = b;
+    low0 = DATA0 ^ a;
+    low2 = DATA2 ^ b;
     __delay_cycles(10);
     gpio1[SET] = CLOCK;
     __delay_cycles(10);

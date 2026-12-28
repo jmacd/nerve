@@ -14,7 +14,8 @@ const Size = 64
 
 type RGB struct{ R, G, B uint16 }
 
-// Frame is addressed as frame[y][x]. Full scale is the lab's 16 us exposure.
+// Frame is addressed as frame[y][x]. At 200 Hz, full scale is just under
+// 16 us of exposure per refresh.
 type Frame [Size][Size]RGB
 
 type Stats struct {
@@ -39,7 +40,7 @@ type Display struct {
 	pending bool
 	timing  Timing
 
-	// Profile enables per-packet timing and requires prepare-profile.out.
+	// Profile enables per-packet timing and requires a profiling build of PRU1.
 	Profile bool
 }
 

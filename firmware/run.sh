@@ -7,14 +7,23 @@ fail() {
     exit 1
 }
 
+scanner=scan
 case "$*" in
     dark|layout|gradient|spirals) ;;
-    *) fail "usage: sh run.sh dark|layout|gradient|spirals" ;;
+    stress) scanner=scan-stress; set -- dark ;;
+    *) fail "usage: sh run.sh dark|stress|layout|gradient|spirals" ;;
+esac
+prepare=prepare
+case "${NERVE_REFRESH:-200}:${NERVE_BRIGHT:-0}" in
+    200:0) ;;
+    300:0) scanner=$scanner-300; prepare=prepare-300 ;;
+    300:1) scanner=$scanner-300 ;;
+    *) fail "use NERVE_REFRESH=200 or 300; NERVE_BRIGHT=1 requires 300 Hz" ;;
 esac
 profile=${NERVE_PROFILE:-0}
 case "$profile" in
-    0) prepare=prepare.out ;;
-    1) prepare=prepare-profile.out ;;
+    0) ;;
+    1) prepare=$prepare-profile ;;
     *) fail "NERVE_PROFILE must be 0 or 1" ;;
 esac
 pipeline=${NERVE_PIPELINE:-1}
@@ -34,7 +43,7 @@ gpio=/sys/class/gpio
 exec 8<"$scan/name" 9<"$prep/name"
 flock -n 8 || fail "PRU0 already in use"
 flock -n 9 || fail "PRU1 already in use"
-[ -s scan.out ] && [ -s "$prepare" ] && [ -x gradient ] || fail "build the firmware and gradient first"
+[ -s "$scanner.out" ] && [ -s "$prepare.out" ] && [ -x gradient ] || fail "build the firmware and gradient first"
 [ "$(systemctl show nerve.service -p ActiveState --value)" = inactive ] || fail "stop nerve.service first"
 [ "$(cat "$scan/name")" = 4a334000.pru ] && [ "$(cat "$prep/name")" = 4a338000.pru ] ||
     fail "unexpected PRU layout"
@@ -79,8 +88,8 @@ for n in $lines; do echo 0 > "$gpio/gpio$n/value"; done
 tmp=$(mktemp -d /lib/firmware/nerve-gradient.XXXXXX)
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-cp scan.out "$tmp/scan"
-cp "$prepare" "$tmp/prepare"
+cp "$scanner.out" "$tmp/scan"
+cp "$prepare.out" "$tmp/prepare"
 echo "${tmp##*/}/scan" > "$scan/firmware"
 echo "${tmp##*/}/prepare" > "$prep/firmware"
 echo start > "$scan/state"

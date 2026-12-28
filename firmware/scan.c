@@ -19,8 +19,25 @@ static volatile uint32_t *const gpio2 = (volatile uint32_t *)0x481ac000;
 #define DATA0 (BIT(22) | BIT(23) | BIT(26) | BIT(27))
 #define DATA2 (BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5) | BIT(22) | BIT(23) | BIT(24))
 
+#ifndef REFRESH_HZ
+#define REFRESH_HZ 200
+#endif
+#define ROW_CYCLES ((200000000u + ROWS * REFRESH_HZ / 2) / (ROWS * REFRESH_HZ))
+
+#ifdef STRESS
+// Force both SET and CLEAR on each data bank at every clock. Leave OE
+// high, but keep the GPIO write and exposure delay in the timing budget.
+static volatile Pixel alternating[CLOCKS];
+#define ENABLE_MASK 0u
+#else
+#define ENABLE_MASK BLANK
+#endif
+
 static void shift(const volatile Pixel *pixels) {
   unsigned x;
+#ifdef STRESS
+  pixels = alternating;
+#endif
   // The first clock must establish every data line. Thereafter only
   // write a bank when at least one of its lines needs that transition.
   uint32_t high0 = DATA0, high2 = DATA2;
@@ -53,7 +70,7 @@ static void shift(const volatile Pixel *pixels) {
 // No memory reads, polling or row preparation while the LEDs are enabled.
 #define DISPLAY(n) do {                         \
   shift(row->plane[n]);                         \
-  gpio1[CLEAR] = BLANK;                         \
+  gpio1[CLEAR] = ENABLE_MASK;                   \
   __delay_cycles(200u << (n));                  \
   gpio1[SET] = BLANK;                           \
   __delay_cycles(40);                           \
@@ -70,6 +87,16 @@ int main(void) {
   CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
   gpio1[SET] = BLANK;
   gpio1[CLEAR] = LATCH | CLOCK;
+#ifdef STRESS
+  {
+    unsigned x;
+    for (x = 0; x < CLOCKS; x++) {
+      uint32_t mask = (x & 1) ? 0x55555555u : 0xaaaaaaaau;
+      alternating[x].bank0 = mask & DATA0;
+      alternating[x].bank2 = mask & DATA2;
+    }
+  }
+#endif
   pipe.produced = pipe.consumed = pipe.shown = 0;
   pipe.late = pipe.maxRow = pipe.fault = 0;
 

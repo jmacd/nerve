@@ -47,7 +47,7 @@ func draw(frame *display.Frame, t float64) {
 func run() (err error) {
 	mode := flag.String("mode", "gradient", "gradient, spirals, layout, or dark")
 	fps := flag.Int("fps", 20, "artwork frames per second (0 for uncapped)")
-	profiling := flag.Bool("profile", false, "report stage timings (requires prepare-profile.out)")
+	profiling := flag.Bool("profile", false, "report stage timings (requires profiled PRU1 firmware)")
 	pipeline := flag.Bool("pipeline", true, "draw the next frame before waiting for acknowledgement")
 	flag.Parse()
 	if *fps < 0 || *fps > 200 {

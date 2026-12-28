@@ -61,9 +61,36 @@ static void seed(void) {
   }
 }
 
-// RGB16 full scale maps to just under 16 us, the tested low-light range.
+#ifdef MATCH_300
+// At 300 Hz, deliver two 200 Hz scans' worth of light over three scans.
+// Split 2*(value >> 4) + phase across the two input bytes. Encode each
+// part 3*q+r as 4*q+r. Adding one makes the remainders carry at 3, so
+// shifting their sum right by two gives the exact quotient by three.
+static uint16_t upper[256];
+static uint8_t lower[3][256];
+static unsigned phase;
+
+static void initThirds(void) {
+  unsigned i, p;
+  for (i = 0; i < 256; i++) {
+    unsigned hi = 32 * i;
+    upper[i] = hi + hi / 3;
+    for (p = 0; p < 3; p++) {
+      unsigned lo = 2 * (i >> 4) + p;
+      lower[p][i] = lo + lo / 3 + 1;
+    }
+  }
+  phase = 0;
+}
+#endif
+
 static inline unsigned dither(uint16_t value, uint8_t *error) {
+#ifdef MATCH_300
+  unsigned target = ((unsigned)upper[value >> 8] + lower[phase][(uint8_t)value]) >> 2;
+  unsigned sum = target + *error;
+#else
   unsigned sum = (value >> 4) + *error;
+#endif
   *error = (uint8_t)sum;
   return sum >> 8;
 }
@@ -135,6 +162,11 @@ static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) 
       g[lane] = dither(p->g, &e->g);
       b[lane] = dither(p->b, &e->b);
     }
+#ifdef MATCH_300
+    // Stagger adjacent clocks, keeping RGB together. 16*64 clocks per
+    // scan advances each pixel's phase by one modulo three.
+    if (++phase == 3) phase = 0;
+#endif
 #ifdef PROFILE
     ditherCycles += PRU1_CTRL.CYCLE - start;
 #endif
@@ -177,6 +209,9 @@ int main(void) {
   memset(&timing, 0, sizeof(timing));
 #endif
   initSpread();
+#ifdef MATCH_300
+  initThirds();
+#endif
   seed();
   connect();
   if (!banks) __halt();

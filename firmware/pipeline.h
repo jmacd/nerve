@@ -47,7 +47,4 @@ typedef struct {
   OutputRow slot[2];
 } Pipeline;
 
-// 200 MHz / (16 row addresses * 200 refreshes per second).
-#define ROW_CYCLES 62500u
-
 #endif

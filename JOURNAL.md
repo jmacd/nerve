@@ -180,3 +180,69 @@ The white diagonal crossed the seam and the green bars counted up from
 one to four. The spirals looked clean with MIDI enabled. Both runs held
 20.0 artwork fps and 199.9 Hz refresh with zero late rows. The longest
 row took 143.6 us for layout and 152.9 us for spirals.
+
+## 2026-12-28 — Is 300 Hz better?
+
+**We preferred 200 Hz.** The spirals showed visible banding at 300 Hz
+with matched light. The brighter 300 Hz version had similar or slightly
+less banding. We kept 200 Hz as the default.
+
+In `nerve-lab-0015` we shortened the row period from 62,500 to 41,667
+PRU cycles (312.5 to 208.3 us). The scanner's exposure delays stayed
+the same. At 20 artwork fps that gives us 15 scans instead of 10 per
+artwork frame. Using the original light per scan commands 50% more light
+per second.
+
+For a comparison at the same average light, PRU1 distributes two scans'
+worth of each steady color over three. For a 12-bit target `v`, it feeds
+`floor((2*v + phase)/3)` into the fractional accumulator, cycling through
+phases 0, 1 and 2. The three contributions sum to `2*v`, including near
+black. We checked the light and final remainder for all 4,096 levels,
+three starting phases and 256 initial remainders on the ARM.
+
+### Row budget
+
+The first matched implementation spent 204.48 us preparing a row on
+average and missed 5,906 row deadlines in the uncapped profiling run.
+Two lookup tables and an unsigned shift brought that down to 188.63 us
+and zero late rows. The tables use 1,280 bytes of PRU1 local memory.
+
+`stress` runs the alternating-column case from the previous experiment
+with output disabled. We ran `NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh stress`
+with the three refresh settings below.
+
+| Blanked stress | 200 Hz | 300 Hz matched | 300 Hz brighter |
+| --- | ---: | ---: | ---: |
+| Measured refresh (Hz) | 199.9 | 299.7 | 299.7 |
+| Maximum PRU0 row (us) | 197.9 | 198.0 | 198.4 |
+| Maximum PRU1 preparation (us) | 148.9 | 191.4 | 148.2 |
+| Late rows | 0 | 0 | 0 |
+
+The slowest observed row left about 10 us at 300 Hz. Black pixels alone
+would have suggested much more room: the ordinary 300 Hz scanner took
+at most 142.3 us with black pixels.
+
+### Visual comparison
+
+We ran each version for 30 seconds with three seconds of darkness
+between them. MIDI and profiling were off, with pipelining on and the
+artwork target at 20 fps.
+
+```sh
+cd ~/nerve-lab-0015
+sh run.sh spirals
+NERVE_REFRESH=300 sh run.sh spirals
+NERVE_REFRESH=300 NERVE_BRIGHT=1 sh run.sh spirals
+```
+
+| Spirals | 200 Hz | 300 Hz matched | 300 Hz brighter |
+| --- | ---: | ---: | ---: |
+| Artwork fps | 20.0 | 19.8 | 20.0 |
+| Measured refresh (Hz) | 199.9 | 299.7 | 299.7 |
+| Maximum PRU0 row (us) | 152.6 | 150.8 | 152.4 |
+| Maximum PRU1 preparation (us) | 148.1 | 189.6 | 151.0 |
+| Late rows | 0 | 0 | 0 |
+
+The brighter version used the original dithering and still showed
+banding. The cause remains open. Meeting every row deadline tells us
+the scanner kept up; the panels settled which version we liked.

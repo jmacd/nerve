@@ -67,6 +67,7 @@ set to input. The pin experiment leaves the board in this state.
 cd ~/nerve-display
 make
 sh run.sh dark      # check frame delivery and timing with black pixels
+sh run.sh stress    # switch every data pin on every clock, output disabled
 sh run.sh layout    # inspect panel order for 15 seconds
 sh run.sh gradient  # watch the moving gradient for 30 seconds
 sh run.sh spirals   # play two spirals for 30 seconds, with or without MIDI
@@ -74,8 +75,10 @@ sh run.sh spirals   # play two spirals for 30 seconds, with or without MIDI
 
 ### Measuring the display pipeline
 
-On the new build, use `dark` to measure frame delivery and refresh with
-black pixels. Use the same settings with any artwork to include rendering.
+Use `dark` to measure frame delivery with black pixels. Use `stress` to
+exercise the busiest scan loop for two seconds. PRU0 keeps the panels
+blank while alternating all twelve data lines on every clock.
+Use the same settings with any artwork to include rendering.
 See the [optimization journal](JOURNAL.md) for measurements on `nervekit`.
 
 ```sh
@@ -85,11 +88,11 @@ NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh spirals
 ```
 
 `NERVE_FPS` sets the artwork target (1 to 200, default 20). Zero removes
-the ticker. The PRUs keep their 200 Hz refresh target. By default Go
+the ticker. Panel refresh is independent of this setting. By default Go
 draws the next frame before reading the previous acknowledgement.
 Set `NERVE_PIPELINE=0` to wait immediately after each upload.
 
-`NERVE_PROFILE=1` selects `prepare-profile.out` and prints timings after
+`NERVE_PROFILE=1` selects the profiling build of PRU1 and prints timings after
 the panels go dark. The ARM table covers the artwork frames, excluding
 the initial and final blank uploads. **Work** includes input and drawing,
 packet packing, 64 RPMsg writes and the time still spent waiting for a
@@ -102,6 +105,24 @@ across all refreshes. It measures the DDR copy and dither loop separately.
 The rest of preparation includes bitplane packing, loop overhead and the
 extra clock reads. The PRUs run concurrently with Go, so their times
 overlap the ARM timings. Use the default build for comparison.
+
+### Comparing refresh rates
+
+**Use 200 Hz for artwork.** It looked best on our panels. We saw banding
+on the spirals at 300 Hz, even with zero late rows.
+
+```sh
+NERVE_REFRESH=300 sh run.sh stress              # output disabled
+sh run.sh spirals                               # 200 Hz baseline
+NERVE_REFRESH=300 sh run.sh spirals              # match average light
+NERVE_REFRESH=300 NERVE_BRIGHT=1 sh run.sh spirals  # 50% more commanded light
+```
+
+Both 300 Hz experiments keep the 1 us minimum pulse. By default at
+300 Hz, PRU1 distributes two scans' worth of light over three scans.
+`NERVE_BRIGHT=1` keeps the original light per scan, increasing average
+LED power. The comparison matches programmed exposure, not measured
+optical brightness.
 
 ### Playing the spirals
 
@@ -145,7 +166,8 @@ Untouched controls keep following the original animation.
 - [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
   words in its local RAM. While blanked it clocks every column, writing
   only the data lines that change after the first column. It exposes for
-  1, 2, 4, 8 and 16 microseconds. At 200 Hz each row has 312.5 microseconds.
+  1, 2, 4, 8 and 16 microseconds. Each row has 312.5 microseconds at
+  200 Hz and 208.3 microseconds at 300 Hz.
   Preparation overlaps scanning; extra wait time is spent in darkness.
 
 The launcher reports timing and restores the previous firmware selections

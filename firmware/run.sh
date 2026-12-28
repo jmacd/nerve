@@ -8,8 +8,8 @@ fail() {
 }
 
 case "$*" in
-    dark|layout|gradient) ;;
-    *) fail "usage: sh run.sh dark|layout|gradient" ;;
+    dark|layout|gradient|spirals) ;;
+    *) fail "usage: sh run.sh dark|layout|gradient|spirals" ;;
 esac
 
 scan=/sys/class/remoteproc/remoteproc1

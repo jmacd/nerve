@@ -17,10 +17,10 @@ Octoscroller cape. For now we're experimenting on the original Debian image.
 
 ## Two-PRU animation
 
-The [gradient](cmd/gradient/main.go) draws into a 64x64
-[`display.Frame`](display/display.go) of linear RGB16 pixels, indexed
-`frame[y][x]`. Change `draw` to try another animation. Go sends 20 frames
-per second; the PRUs refresh and dither the display independently.
+The [gradient](cmd/gradient/main.go) and [spirals](cmd/gradient/spirals.go)
+draw into a 64x64 [`display.Frame`](display/display.go) of linear RGB16
+pixels, indexed `frame[y][x]`. Go targets 20 frames per second; the PRUs
+refresh and dither the display independently.
 
 ### Run the installed gradient
 
@@ -69,7 +69,37 @@ make
 sh run.sh dark      # check frame delivery and timing with black pixels
 sh run.sh layout    # inspect panel order for 15 seconds
 sh run.sh gradient  # watch the moving gradient for 30 seconds
+sh run.sh spirals   # play two spirals for 30 seconds, with or without MIDI
 ```
+
+### Playing the spirals
+
+Two ribbons wind in opposite directions. Each has its own speed, twist,
+hue and warp. The [renderer](graphics/spiral.go) builds the palettes in
+Okhsl, averages four samples per pixel and blends the two fields in linear
+light. The piece plays itself, fading in and out over two seconds at
+each end of the run.
+
+To play along, connect the Launch Control XL to the BeagleBone, select
+user template 1 (MIDI channel 1) and use its raw MIDI device:
+
+```sh
+ls /dev/snd/midi*
+NERVE_MIDI=/dev/snd/midiC1D0 sh run.sh spirals  # substitute your device
+```
+
+| Control | First strip (warm) | Second strip (cool) |
+| --- | --- | --- |
+| Top knob | Speed (CC 13) | Speed (CC 14) |
+| Middle knob | Twist (CC 29) | Twist (CC 30) |
+| Bottom knob | Hue (CC 49) | Hue (CC 50) |
+| Fader | Warp (CC 77) | Warp (CC 78) |
+
+Fader 3 (CC 79) crossfades from warm to cool. Fader 4 (CC 80) controls
+brightness. Center a speed knob to stop that ribbon's rotation, then turn
+past center to reverse it. Each control [glides](play/parameter.go) to
+your setting and stays under your control for the rest of the run.
+Untouched controls keep following the original animation.
 
 ### Data flow
 

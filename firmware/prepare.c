@@ -68,6 +68,42 @@ static inline unsigned dither(uint16_t value, uint8_t *error) {
   return sum >> 8;
 }
 
+// The widest group of data pins spans six bits. Space the bits of each
+// intensity six apart so one word holds that group for all five planes.
+#define PLANE_STRIDE 6
+#if PLANES * PLANE_STRIDE > 32
+#error The packed GPIO groups must fit in one word
+#endif
+static uint32_t spread[1u << PLANES];
+
+static void initSpread(void) {
+  unsigned value, bit;
+  for (value = 0; value < (1u << PLANES); value++) {
+    uint32_t word = 0;
+    for (bit = 0; bit < PLANES; bit++)
+      word |= ((value >> bit) & 1u) << (bit * PLANE_STRIDE);
+    spread[value] = word;
+  }
+}
+
+static inline void pack(volatile OutputRow *out, unsigned x,
+                        const unsigned *r, const unsigned *g, const unsigned *b) {
+  // GPIO0[22:27], GPIO2[1:5] and GPIO2[22:24], in increasing pin order.
+  uint32_t bank0 = spread[b[2]] | (spread[r[1]] << 1) |
+                   (spread[b[1]] << 4) | (spread[r[2]] << 5);
+  uint32_t low2 = spread[g[2]] | (spread[r[0]] << 1) | (spread[g[0]] << 2) |
+                  (spread[g[1]] << 3) | (spread[b[0]] << 4);
+  uint32_t high2 = spread[r[3]] | (spread[g[3]] << 1) | (spread[b[3]] << 2);
+  unsigned bit;
+  for (bit = 0; bit < PLANES; bit++) {
+    out->plane[bit][x].bank0 = (bank0 & 0x33u) << 22;
+    out->plane[bit][x].bank2 = ((low2 & 0x1fu) << 1) | ((high2 & 7u) << 22);
+    bank0 >>= PLANE_STRIDE;
+    low2 >>= PLANE_STRIDE;
+    high2 >>= PLANE_STRIDE;
+  }
+}
+
 static InputRow input;
 
 #ifdef PROFILE
@@ -79,7 +115,7 @@ static struct {
 #endif
 
 static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) {
-  unsigned x, bit, lane;
+  unsigned x, lane;
 #ifdef PROFILE
   uint32_t start, ditherCycles = 0;
 #endif
@@ -102,15 +138,7 @@ static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) 
 #ifdef PROFILE
     ditherCycles += PRU1_CTRL.CYCLE - start;
 #endif
-    for (bit = 0; bit < PLANES; bit++) {
-#define PIN(value, pin) ((((value) >> bit) & 1u) << (pin))
-      out->plane[bit][x].bank0 =
-          PIN(r[1], 23) | PIN(b[1], 26) | PIN(r[2], 27) | PIN(b[2], 22);
-      out->plane[bit][x].bank2 =
-          PIN(r[0], 2) | PIN(g[0], 3) | PIN(b[0], 5) | PIN(g[1], 4) |
-          PIN(g[2], 1) | PIN(r[3], 22) | PIN(g[3], 23) | PIN(b[3], 24);
-#undef PIN
-    }
+    pack(out, x, r, g, b);
   }
 #ifdef PROFILE
   timing.dither += ditherCycles;
@@ -148,6 +176,7 @@ int main(void) {
 #ifdef PROFILE
   memset(&timing, 0, sizeof(timing));
 #endif
+  initSpread();
   seed();
   connect();
   if (!banks) __halt();

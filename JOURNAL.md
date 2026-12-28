@@ -93,7 +93,45 @@ We kept pipelining on by default. At 20 fps we have 50 ms to deliver
 each frame. The pipelined mean fits, though the 95th percentile still
 slightly exceeds that budget.
 
-For the next experiment we'll use black frames and keep the Go binary
-and PRU0 fixed. PRU1 spends about two thirds of its preparation time
-packing bitplanes and doing loop bookkeeping. The measure of improvement
-here is time left in the 312.5 us row, rather than artwork fps.
+## 2026-12-28 — Pack five bitplanes at once
+
+PRU1 spent about two thirds of its preparation time packing bitplanes
+and doing loop bookkeeping. `dispru prepare-profile.out` showed that the
+inner loop loaded the same 12 channel values from the stack five times
+per column, once for each plane.
+
+The widest group of GPIO pins spans six bits. Five groups of six fit
+in one 32-bit word. We built a 128-byte table that spreads the bits of
+each intensity six positions apart. For example, 5 (binary 101) sets
+bits 0 and 12. Shifting this word to a pin's position places that
+channel in all five planes at once.
+
+We combine the channels into three words, one each for GPIO0 pins 22-27
+and GPIO2 pins 1-5 and 22-24. The inner loop extracts one plane and
+shifts the three words by six. It went from 63 to 14 instructions per
+plane, with no channel reloads.
+
+Before running the firmware, we compiled the old and new packing code
+on the BeagleBone's ARM. For each of the five planes we tried every
+12-channel on/off combination, varying the other bits across 64 columns.
+All 13,107,200 GPIO words matched.
+
+We kept the Go binary, PRU0 and launcher identical and ran
+`NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh dark` in each directory.
+
+| Time per row (us) | Original (`nerve-lab-0011`, `9e0be8d`) | Packed (`nerve-lab-0012`) |
+| --- | ---: | ---: |
+| Mean DDR copy | 12.49 | 12.44 |
+| Mean dithering | 67.84 | 67.84 |
+| Mean bitplanes and overhead | 166.25 | 66.41 |
+| Mean PRU1 preparation | 246.58 | 146.69 |
+| Maximum PRU1 preparation | 248.4 | 149.7 |
+| Maximum PRU0 row | 197.4 | 197.7 |
+| Mean time left in the 312.5 us budget for PRU1 | 65.92 | 165.81 |
+
+Packing and overhead fell by 60%, and total preparation fell by 41%.
+Both runs refreshed at 199.9 Hz with zero late rows. Black frame
+delivery stayed about the same (99.7 vs. 99.4 fps). We gained nearly
+100 us per row for PRU1. PRU0 now takes longer than PRU1 at their
+observed maxima, so the scanner is the next place to look for a higher
+refresh rate.

@@ -72,6 +72,37 @@ sh run.sh gradient  # watch the moving gradient for 30 seconds
 sh run.sh spirals   # play two spirals for 30 seconds, with or without MIDI
 ```
 
+### Measuring the display pipeline
+
+On the new build, use `dark` to measure frame delivery and refresh with
+black pixels. Use the same settings with any artwork to include rendering.
+See the [optimization journal](JOURNAL.md) for measurements on `nervekit`.
+
+```sh
+NERVE_PROFILE=1 sh run.sh dark
+NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh dark
+NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh spirals
+```
+
+`NERVE_FPS` sets the artwork target (1 to 200, default 20). Zero removes
+the ticker. The PRUs keep their 200 Hz refresh target. By default Go
+draws the next frame before reading the previous acknowledgement.
+Set `NERVE_PIPELINE=0` to wait immediately after each upload.
+
+`NERVE_PROFILE=1` selects `prepare-profile.out` and prints timings after
+the panels go dark. The ARM table covers the artwork frames, excluding
+the initial and final blank uploads. **Work** includes input and drawing,
+packet packing, 64 RPMsg writes and the time still spent waiting for a
+reply. **Frame** includes work and any wait for the ticker. The first
+pipelined frame has no previous reply to wait for, and the last interval
+includes draining the final reply.
+
+PRU1 reports time spent receiving each upload and preparing each row
+across all refreshes. It measures the DDR copy and dither loop separately.
+The rest of preparation includes bitplane packing, loop overhead and the
+extra clock reads. The PRUs run concurrently with Go, so their times
+overlap the ARM timings. Use the default build for comparison.
+
 ### Playing the spirals
 
 Two ribbons wind in opposite directions. Each has its own speed, twist,
@@ -105,7 +136,8 @@ Untouched controls keep following the original animation.
 
 - Go sends each 24 KiB frame in 64 numbered RPMsg packets. PRU1 writes
   the inactive DDR buffer and changes buffers only at the next scan boundary.
-  `Present` waits for PRU0 to display the last row before returning.
+  After `Upload`, Go can reuse the frame. `Wait` checks that PRU0 displayed
+  the last row before the next upload. `Present` does both in one call.
 - [PRU1](firmware/prepare.c) uses 12 KiB of shared RAM for one fractional
   remainder per color channel. It maps RGB16 into the lab's low-light
   range (12 effective input bits), dithers each refresh and prepares

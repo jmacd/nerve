@@ -70,11 +70,28 @@ static inline unsigned dither(uint16_t value, uint8_t *error) {
 
 static InputRow input;
 
+#ifdef PROFILE
+// Totals between acknowledgements, not just for the first scan of a
+// frame. The two-second artwork watchdog keeps them within 32 bits.
+static struct {
+  uint32_t rows, prepare, copy, dither, receive;
+} timing;
+#endif
+
 static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) {
   unsigned x, bit, lane;
+#ifdef PROFILE
+  uint32_t start, ditherCycles = 0;
+#endif
   memcpy(&input, src, sizeof(input));
+#ifdef PROFILE
+  timing.copy += PRU1_CTRL.CYCLE;
+#endif
   for (x = 0; x < CLOCKS; x++) {
     unsigned r[LANES], g[LANES], b[LANES];
+#ifdef PROFILE
+    start = PRU1_CTRL.CYCLE;
+#endif
     for (lane = 0; lane < LANES; lane++) {
       const RGB *p = &input.column[x].lane[lane];
       Error *e = &errors[row][x][lane];
@@ -82,6 +99,9 @@ static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) 
       g[lane] = dither(p->g, &e->g);
       b[lane] = dither(p->b, &e->b);
     }
+#ifdef PROFILE
+    ditherCycles += PRU1_CTRL.CYCLE - start;
+#endif
     for (bit = 0; bit < PLANES; bit++) {
 #define PIN(value, pin) ((((value) >> bit) & 1u) << (pin))
       out->plane[bit][x].bank0 =
@@ -92,10 +112,23 @@ static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) 
 #undef PIN
     }
   }
+#ifdef PROFILE
+  timing.dither += ditherCycles;
+#endif
 }
 
 static void reply(uint16_t peer, uint32_t frame, uint32_t maxPrep, uint32_t fault) {
+#ifdef PROFILE
+  uint32_t stats[11];
+  stats[6] = timing.rows;
+  stats[7] = timing.prepare;
+  stats[8] = timing.copy;
+  stats[9] = timing.dither;
+  stats[10] = timing.receive;
+  memset(&timing, 0, sizeof(timing));
+#else
   uint32_t stats[6];
+#endif
   stats[0] = frame;
   stats[1] = pipe->consumed / ROWS;
   stats[2] = pipe->late;
@@ -112,6 +145,9 @@ int main(void) {
   unsigned pending = 0, awaiting = 0;
   uint16_t peer = 0, dst, len;
   CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
+#ifdef PROFILE
+  memset(&timing, 0, sizeof(timing));
+#endif
   seed();
   connect();
   if (!banks) __halt();
@@ -132,6 +168,9 @@ int main(void) {
     // Consume at most one fragment between rows, draining coalesced kicks
     // while the two output slots are full.
     if (pending && !awaiting) {
+#ifdef PROFILE
+      uint32_t start = PRU1_CTRL.CYCLE;
+#endif
       int16_t result = pru_rpmsg_receive(&transport, &peer, &dst, payload.bytes, &len);
       if (result == PRU_RPMSG_NO_BUF_AVAILABLE) {
         pending = 0;
@@ -145,6 +184,9 @@ int main(void) {
         }
         memcpy((uint8_t *)&banks[(active + 1) & 1] + offset * sizeof(payload.packet.column),
                payload.packet.column, sizeof(payload.packet.column));
+#ifdef PROFILE
+        timing.receive += PRU1_CTRL.CYCLE - start;
+#endif
         packet++;
         if (packet % PACKETS == 0) awaiting = 1;
       }
@@ -163,6 +205,10 @@ int main(void) {
       PRU1_CTRL.CTRL_bit.CTR_EN = 1;
       prepare(out, &banks[active & 1].row[row], row);
       cycles = PRU1_CTRL.CYCLE;
+#ifdef PROFILE
+      timing.rows++;
+      timing.prepare += cycles;
+#endif
       if (cycles > maxPrep) maxPrep = cycles;
       out->frame = active;
       pipe->produced = ++next;

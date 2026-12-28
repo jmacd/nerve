@@ -46,7 +46,13 @@ func draw(frame *display.Frame, t float64) {
 
 func run() (err error) {
 	mode := flag.String("mode", "gradient", "gradient, spirals, layout, or dark")
+	fps := flag.Int("fps", 20, "artwork frames per second (0 for uncapped)")
+	profiling := flag.Bool("profile", false, "report stage timings (requires prepare-profile.out)")
+	pipeline := flag.Bool("pipeline", true, "draw the next frame before waiting for acknowledgement")
 	flag.Parse()
+	if *fps < 0 || *fps > 200 {
+		return fmt.Errorf("fps must be 0 (uncapped) or 1 to 200")
+	}
 	var frame display.Frame
 	var duration time.Duration
 	var scene *spirals
@@ -81,44 +87,114 @@ func run() (err error) {
 		err = errors.Join(err, d.Close())
 	}()
 
+	var timings profile
+	if *profiling {
+		d.Profile = true
+		timings.frames = make([]frameTimes, 0, 200*int(duration/time.Second))
+	}
 	first, err := d.Present(&frame)
 	if err != nil {
 		return err
 	}
+	refreshStart := time.Now()
 	if *mode == "layout" {
 		layout(&frame)
 	}
+	// One upload is outstanding at most. Its reply always belongs to the
+	// last submitted frame, even when the next one is already drawn.
+	wait := func() error {
+		stats, err := d.Wait()
+		if err == nil && *profiling {
+			timings.frames[len(timings.frames)-1].delivery = stats.Timing
+		}
+		return err
+	}
+	var tick *time.Ticker
+	if *fps > 0 {
+		tick = time.NewTicker(time.Second / time.Duration(*fps))
+		defer tick.Stop()
+	}
 	start := time.Now()
-	tick := time.NewTicker(time.Second / 20)
-	defer tick.Stop()
+	now := start
 	uploads := 0
-	for elapsed := time.Since(start); elapsed < duration; elapsed = time.Since(start) {
+	var inputErr error
+	for now.Sub(start) < duration {
+		elapsed := now.Sub(start)
+		var renderStart time.Time
+		if *profiling {
+			renderStart = time.Now()
+		}
+		if midi != nil {
+			if inputErr = midi.poll(scene.control); inputErr != nil {
+				break
+			}
+		}
 		switch *mode {
 		case "gradient":
 			draw(&frame, elapsed.Seconds())
 		case "spirals":
-			if midi != nil {
-				if err := midi.poll(scene.control); err != nil {
-					_, blankErr := d.Present(&display.Frame{})
-					return errors.Join(err, blankErr)
-				}
-			}
 			scene.draw(&frame, elapsed.Seconds(), duration.Seconds())
 		}
-		if _, err := d.Present(&frame); err != nil {
+		var render time.Duration
+		if *profiling {
+			render = time.Since(renderStart)
+		}
+		if *pipeline && uploads > 0 {
+			if err := wait(); err != nil {
+				return err
+			}
+		}
+		if err := d.Upload(&frame); err != nil {
 			return err
 		}
+		if *profiling {
+			timings.frames = append(timings.frames, frameTimes{draw: render})
+		}
+		if !*pipeline {
+			if err := wait(); err != nil {
+				return err
+			}
+		}
 		uploads++
-		<-tick.C
+		var waitStart time.Time
+		if tick != nil {
+			if *profiling {
+				waitStart = time.Now()
+			}
+			<-tick.C
+		}
+		end := time.Now()
+		if *profiling {
+			f := &timings.frames[uploads-1]
+			if tick != nil {
+				f.pacing = end.Sub(waitStart)
+			}
+			f.frame = end.Sub(now)
+		}
+		now = end
+	}
+	if *pipeline && uploads > 0 {
+		if err := wait(); err != nil {
+			return errors.Join(inputErr, err)
+		}
+		// Include draining the last upload in throughput, but not the blank.
+		end := time.Now()
+		if *profiling {
+			timings.frames[uploads-1].frame += end.Sub(now)
+		}
+		now = end
 	}
 	last, err := d.Present(&display.Frame{})
-	if err != nil {
-		return err
+	if err != nil || inputErr != nil {
+		return errors.Join(inputErr, err)
 	}
-	seconds := time.Since(start).Seconds()
+	refreshSeconds := time.Since(refreshStart).Seconds()
 	fmt.Printf("%.1f artwork fps, %.1f refresh Hz, %d late rows, max row %.1f us, max preparation %.1f us\n",
-		float64(uploads)/seconds, float64(last.Refreshes-first.Refreshes)/seconds,
+		float64(uploads)/now.Sub(start).Seconds(), float64(last.Refreshes-first.Refreshes)/refreshSeconds,
 		last.LateRows, float64(last.MaxRowCycles)/200, float64(last.MaxPrepCycles)/200)
+	if *profiling {
+		timings.report()
+	}
 	return nil
 }
 

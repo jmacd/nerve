@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"time"
 
 	"github.com/jmacd/nerve/display"
@@ -44,10 +45,12 @@ func draw(frame *display.Frame, t float64) {
 }
 
 func run() (err error) {
-	mode := flag.String("mode", "gradient", "gradient, layout, or dark")
+	mode := flag.String("mode", "gradient", "gradient, spirals, layout, or dark")
 	flag.Parse()
 	var frame display.Frame
 	var duration time.Duration
+	var scene *spirals
+	var midi *midiInput
 	switch *mode {
 	case "dark":
 		duration = 2 * time.Second
@@ -55,6 +58,18 @@ func run() (err error) {
 		duration = 15 * time.Second
 	case "gradient":
 		duration = 30 * time.Second
+	case "spirals":
+		duration = 30 * time.Second
+		scene = newSpirals()
+		if path := os.Getenv("NERVE_MIDI"); path != "" {
+			midi, err = openMIDI(path)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				err = errors.Join(err, midi.close())
+			}()
+		}
 	default:
 		return fmt.Errorf("unknown mode %q", *mode)
 	}
@@ -77,9 +92,18 @@ func run() (err error) {
 	tick := time.NewTicker(time.Second / 20)
 	defer tick.Stop()
 	uploads := 0
-	for time.Since(start) < duration {
-		if *mode == "gradient" {
-			draw(&frame, time.Since(start).Seconds())
+	for elapsed := time.Since(start); elapsed < duration; elapsed = time.Since(start) {
+		switch *mode {
+		case "gradient":
+			draw(&frame, elapsed.Seconds())
+		case "spirals":
+			if midi != nil {
+				if err := midi.poll(scene.control); err != nil {
+					_, blankErr := d.Present(&display.Frame{})
+					return errors.Join(err, blankErr)
+				}
+			}
+			scene.draw(&frame, elapsed.Seconds(), duration.Seconds())
 		}
 		if _, err := d.Present(&frame); err != nil {
 			return err

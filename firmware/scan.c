@@ -1,6 +1,6 @@
 // PRU0 is the only writer of the panel GPIOs.
 #include "pipeline.h"
-#ifdef UIO_BLANK
+#ifdef UIO
 #include "timer.h"
 #define ELAPSED TIMER0->cycle
 #else
@@ -36,8 +36,13 @@ static volatile uint32_t *const gpio2 = (volatile uint32_t *)0x481ac000;
 // high, but keep the GPIO write and exposure delay in the timing budget.
 static volatile Pixel alternating[CLOCKS];
 #endif
-#if defined(STRESS) || defined(UIO_BLANK)
+#if defined(STRESS) || (defined(UIO) && !defined(UIO_VISIBLE))
 #define ENABLE_MASK 0u
+#elif defined(UIO_VISIBLE)
+// Last word of PRU0 local RAM, above the two row slots. The launcher
+// requests a stop while both cores are still running.
+volatile uint32_t stop_requested __attribute__((location(0x1ffc)));
+#define ENABLE_MASK enableMask
 #else
 #define ENABLE_MASK BLANK
 #endif
@@ -86,7 +91,7 @@ static void shift(const volatile Pixel *pixels) {
 } while (0)
 
 static void reset_timer(void) {
-#ifdef UIO_BLANK
+#ifdef UIO
   restartTimer(TIMER0);
 #else
   PRU0_CTRL.CTRL_bit.CTR_EN = 0;
@@ -95,7 +100,7 @@ static void reset_timer(void) {
 #endif
 }
 
-#ifdef UIO_BLANK
+#ifdef UIO
 // With the input receivers enabled, DATAIN samples the pads, not the
 // output register. The longest blanked exposure lets the levels settle.
 static uint32_t check_pads(const volatile OutputRow *row, unsigned address) {
@@ -114,7 +119,10 @@ static uint32_t check_pads(const volatile OutputRow *row, unsigned address) {
 
 int main(void) {
   uint32_t next = 0, frame = 0, idle = 0;
-#ifndef UIO_BLANK
+#ifdef UIO_VISIBLE
+  uint32_t enableMask = 0;
+#endif
+#ifndef UIO
   CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
 #endif
   gpio1[SET] = BLANK;
@@ -134,7 +142,10 @@ int main(void) {
 
   // The launcher starts PRU0 before PRU1. Stay blank until the first upload.
   while (!pipe.produced) {
-#ifdef UIO_BLANK
+#ifdef UIO_VISIBLE
+    if (stop_requested) __halt();
+#endif
+#ifdef UIO
     if (ELAPSED >= 200000000u) {
       pipe.fault = 1;
       __halt();
@@ -145,6 +156,9 @@ int main(void) {
     const volatile OutputRow *row = &pipe.slot[next & 1];
     unsigned address = next % ROWS;
     uint32_t cycles;
+#ifdef UIO_VISIBLE
+    if (stop_requested) break;
+#endif
     reset_timer();
     while (next == pipe.produced && ELAPSED < 20000000u) {}
     if (next == pipe.produced) {
@@ -154,6 +168,10 @@ int main(void) {
     if (address == 0) {
       if (row->frame != frame) idle = 0;
       frame = row->frame;
+#ifdef UIO_VISIBLE
+      // Both players wait for a complete black frame before submitting art.
+      enableMask = pipe.shown && frame > 1 ? BLANK : 0;
+#endif
     }
     if (row->frame != frame) {
       pipe.fault = 2; // Never scan a torn frame.
@@ -166,7 +184,7 @@ int main(void) {
     DISPLAY(2);
     DISPLAY(3);
     DISPLAY(4);
-#ifdef UIO_BLANK
+#ifdef UIO
     pipe.fault = check_pads(row, address);
     if (pipe.fault) break;
 #endif

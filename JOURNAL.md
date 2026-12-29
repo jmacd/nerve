@@ -481,5 +481,33 @@ card is the root filesystem, `uname -r` reports the intended kernel,
 and the new account can administer the board. Repeat the GPIO-free
 checks first, then the [blanked GPIO scans](#2026-12-28--blanked-gpio-scans-on-debian-13)
 and [artwork runs](README.md#blanked-playback-on-debian-13). Keep the
-original installation for the visual comparison. The UIO scanner still
-holds OE high.
+original installation for the visual comparison.
+
+## 2026-12-28 — Enabling output between blank frames
+
+We built a separate `uio-visible.out` in `nerve-uio-0005`. PRU0 holds
+OE high through the player's first black frame. It selects the enable
+mask at row address zero, outside the exposure delays. On exit the
+launcher asks PRU0 to stop between rows by writing the last word of
+its local RAM at `0x1ffc`. The visible scanner uses 1,276 of 8,192
+instruction bytes, 60 more than the blanked scanner.
+
+With `marine1`'s headers disconnected we sampled P8-26 through the
+launcher's GPIO request. All 13,809 samples during `make dark` were
+high. During `make visible-layout` all 176 startup samples were high,
+then we saw 1,214 low and 10,959 high samples during artwork. That
+confirms switching. Measuring the individual pulse widths would take
+a scope or logic analyzer.
+
+`NERVE_PROFILE=1 make visible-spirals` delivered 600 artwork frames
+at 20.0 fps, 199.9 Hz refresh and zero late rows. The longest PRU0
+row took 148.1 us and the longest PRU1 preparation took 140.2 us.
+The final DDR bank was black. Interrupting the layout also left both
+PRUs stopped and the pins as inputs.
+
+We restarted from an unclaimed output and after a launcher exited
+without cleanup. The next launch waits up to 2.25 seconds for the
+existing two-second artwork watchdog, claims OE high first and
+clears both DDR banks. It refuses a held UIO lock, a busy line or
+a core that stays active. Both pads on P9-41 and both on P9-42 must
+already be inputs. The next check is the [layout on the panels](README.md#visible-playback-on-debian-13).

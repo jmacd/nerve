@@ -14,11 +14,14 @@ verify.out produce.out consume.out: %.out: %.c $(FIRMWARE)/pipeline.h $(LINKER) 
 	$(CGT)/bin/clpru $(FLAGS) $< -z -i$(CGT)/lib -o $@ $(LINKER) $(QUEUE) --library=libc.a
 
 uio-stress.out: FLAGS += --define=STRESS
-uio-scan.out uio-stress.out: $(FIRMWARE)/scan.c $(FIRMWARE)/pipeline.h timer.h $(FIRMWARE)/slots.cmd $(LINKER) Makefile
-	$(CGT)/bin/clpru $(FLAGS) --define=UIO_BLANK --output_file=$(@:.out=.obj) -c $<
+uio-visible.out: FLAGS += --define=UIO_VISIBLE
+uio-scan.out uio-stress.out uio-visible.out: $(FIRMWARE)/scan.c $(FIRMWARE)/pipeline.h timer.h $(FIRMWARE)/slots.cmd $(LINKER) Makefile
+	$(CGT)/bin/clpru $(FLAGS) --define=UIO --output_file=$(@:.out=.obj) -c $<
 	$(CGT)/bin/clpru $(FLAGS) $(@:.out=.obj) -z -i$(CGT)/lib -o $@ $(LINKER) $(FIRMWARE)/slots.cmd --library=libc.a
 
-.PHONY: run pipeline scan stress dark layout purple gradient spirals lab play
+ART = layout purple gradient spirals lab play
+VISIBLE = $(addprefix visible-,$(ART))
+.PHONY: run pipeline scan stress dark $(ART) $(VISIBLE)
 run: verify.out
 	PYTHONPATH=$(PYUIO)/src python3 -B run.py
 
@@ -28,7 +31,10 @@ pipeline: consume.out produce.out
 scan stress: %: uio-%.out produce.out
 	PYTHONPATH=$(PYUIO)/src python3 -B run.py $@
 
-dark layout purple gradient spirals lab play: uio-scan.out produce.out
+dark $(ART): uio-scan.out produce.out
+	PYTHONPATH=$(PYUIO)/src python3 -B run.py $@
+
+$(VISIBLE): uio-visible.out produce.out
 	PYTHONPATH=$(PYUIO)/src python3 -B run.py $@
 
 .DELETE_ON_ERROR:

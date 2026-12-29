@@ -3,6 +3,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from ctypes import c_uint32
 
@@ -12,6 +13,20 @@ from uio.ti.icss.program import Program
 
 def interrupted(signum, frame):
     raise SystemExit(128 + signum)
+
+
+def wait_idle(cores, timeout):
+    deadline = time.monotonic() + timeout
+    while not all(core.halted for core in cores):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("PRUs still running")
+        time.sleep(0.001)
+
+
+def stop_on_blank(core):
+    # scan.c checks this word between rows, never during an exposure.
+    core.map(c_uint32, 0x1ffc).value = 1
+    wait_idle([core], 0.25)
 
 
 def load(core, path):
@@ -64,9 +79,13 @@ def play(command, fd, timeout):
 probes = ("verify", "pipeline", "scan", "stress")
 demos = ("dark", "layout", "purple", "gradient", "spirals")
 players = ("lab", "play")
-mode = sys.argv[1] if len(sys.argv) == 2 else "verify"
+target = sys.argv[1] if len(sys.argv) == 2 else "verify"
+visible = target.startswith("visible-")
+mode = target.removeprefix("visible-")
 if len(sys.argv) > 2 or mode not in probes + demos + players:
-    raise SystemExit("usage: run.py [pipeline|scan|stress|dark|layout|purple|gradient|spirals|lab|play]")
+    raise SystemExit("usage: run.py [pipeline|scan|stress|dark|[visible-]{layout,purple,gradient,spirals,lab,play}]")
+if visible and (mode in probes or mode == "dark"):
+    raise SystemExit(f"{mode} cannot enable panel output")
 artwork = mode in demos + players
 pipeline = mode != "verify"
 gpio = artwork or mode in ("scan", "stress")
@@ -93,29 +112,37 @@ signal.signal(signal.SIGHUP, interrupted)
 signal.signal(signal.SIGTERM, interrupted)
 pruss = Icss("/dev/uio/pruss/module")
 fd = pruss.fileno()
-fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    raise SystemExit("PRUSS is already in use")
 if pruss.region(0).address != 0x4a300000 or pruss.region(1).name != "ddr":
     raise RuntimeError("expected AM335x PRUSS and DDR on UIO maps 0 and 1")
 if pruss.ddr.size < 2 * 64 * 64 * 6:
     raise RuntimeError("DDR region too small for two RGB16 frames")
-if not all(core.halted for core in pruss.cores):
-    raise RuntimeError("both PRUs must be idle")
+# An orphaned scanner stops both PRUs after two seconds without uploads.
+# Never force a running core to stop just because we acquired the UIO lock.
+wait_idle(pruss.cores, 2.25)
 if pruss.cfg.standbyreq or pruss.cfg.mwait or pruss.cfg.ocp & (3 if gpio else 2):
     raise RuntimeError("PRUs require direct OCP addressing for DDR and GPIO")
 
-if pipeline:
-    scanner = "uio-stress.out" if mode == "stress" else "uio-scan.out"
-    consumer = load(pruss.core0, scanner if gpio else "consume.out")
-producer = load(pruss.core1, "produce.out" if pipeline else "verify.out")
-pruss.core1.map(c_uint32 * 12, 0x1f00)[:] = [pruss.ddr.address] + [0] * 11
-
 with ExitStack() as stack:
     if gpio:
-        from panel_pins import blanked
-        stack.enter_context(blanked())
+        from panel_pins import panel_pins
+        stack.enter_context(panel_pins())
+    if pipeline:
+        scanner = "uio-stress.out" if mode == "stress" else "uio-scan.out"
+        if visible:
+            scanner = "uio-visible.out"
+        consumer = load(pruss.core0, scanner if gpio else "consume.out")
+    producer = load(pruss.core1, "produce.out" if pipeline else "verify.out")
+    pruss.ddr.fill(length=2 * 64 * 64 * 6)
+    pruss.core1.map(c_uint32 * 12, 0x1f00)[:] = [pruss.ddr.address] + [0] * 11
     if pipeline:
         stack.enter_context(running(pruss.core0, consumer))
     stack.enter_context(running(pruss.core1, producer, shared=pipeline))
+    if visible:
+        stack.callback(stop_on_blank, pruss.core0)
     if artwork:
         play(command, fd, None if mode in players else 38)
     else:

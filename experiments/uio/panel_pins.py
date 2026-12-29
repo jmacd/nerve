@@ -1,4 +1,4 @@
-"""Claim the 19 Octoscroller J1/J2 lines for a blanked scan."""
+"""Claim the 19 Octoscroller J1/J2 lines, blanking before and after scanning."""
 
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -18,9 +18,14 @@ PADS = {
     "481ac000.gpio": {1: 0x88c, 2: 0x890, 3: 0x894, 4: 0x898, 5: 0x89c,
                       22: 0x8e0, 23: 0x8e4, 24: 0x8e8},
 }
+# P9-41 and P9-42 each join two pads. Neither channel uses them.
+PAIRED = {
+    "44e07000.gpio": {7: 0x964, 20: 0x9b4},
+    "481ae000.gpio": {18: 0x9a0, 20: 0x9a8},
+}
 
 
-def check_pins():
+def check_pins(*, reclaim=False):
     pinctrl = Path("/sys/kernel/debug/pinctrl/44e10800.pinmux-pinctrl-single")
     pads = {}
     for line in (pinctrl / "pins").read_text().splitlines():
@@ -31,23 +36,27 @@ def check_pins():
                  if line.startswith("pin ") and "(MUX UNCLAIMED)" in line}
     chips = {path.resolve().parent.name: f"/dev/{path.name}"
              for path in Path("/sys/bus/gpio/devices").glob("gpiochip*")}
-    for bank, lines in PADS.items():
+    for bank, lines in (*PADS.items(), *PAIRED.items()):
         with gpiod.Chip(chips[bank]) as chip:
             for bit, pad in lines.items():
                 # Require mode 7 with input receiver enabled for DATAIN.
                 if (pad - 0x800) // 4 not in unclaimed or pads[pad] & 0x27 != 0x27:
                     raise RuntimeError(f"pad {pad:#x} unavailable for GPIO; check the HDMI overlay")
                 info = chip.get_line_info(bit)
-                if info.used or info.direction != Direction.INPUT:
-                    raise RuntimeError(f"{bank} bit {bit} must be an unused input")
+                if info.used:
+                    raise RuntimeError(f"{bank} bit {bit} in use by {info.consumer}")
+                if info.direction != Direction.INPUT and (not reclaim or bit in PAIRED.get(bank, ())):
+                    raise RuntimeError(f"{bank} bit {bit} must be an input")
     if pads[PADS[CONTROL][OE]] & 0x18 != 0x10:
         raise RuntimeError("P8-26 must have a pull-up to keep OE high when released")
     return chips
 
 
 @contextmanager
-def blanked():
-    chips = check_pins()
+def panel_pins():
+    # A closed GPIO descriptor can leave an output behind. Claim only
+    # unowned lines and set their initial levels in the request itself.
+    chips = check_pins(reclaim=True)
     with ExitStack() as stack:
         def claim(bank, bits, value):
             settings = gpiod.LineSettings(direction=Direction.OUTPUT, output_value=value)

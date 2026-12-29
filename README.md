@@ -31,8 +31,9 @@ refresh and dither the display independently.
 
 ### Blanked playback on Debian 13
 
-**Use a bare board with P8 and P9 disconnected.** The UIO build drives
-the 19 J1/J2 pins at 200 Hz and holds output enable high throughout.
+**Start with a bare board with P8 and P9 disconnected.** The UIO
+commands below drive the 19 J1/J2 pins at 200 Hz and hold output
+enable high throughout.
 These commands run the same Go artwork and calibration lab as the
 original display. The [journal](JOURNAL.md#2026-12-28--artwork-over-uio)
 records the timings and the steps for trying a new card on `nervekit`.
@@ -61,12 +62,33 @@ NERVE_PATTERN=clouds NERVE_DURATION=30s make play
 
 `play` requires a saved calibration. Use `ssh -t` for interactive
 sessions. The launcher passes the open UIO descriptor to the player
-and stops both PRUs on exit. The original `sh run.sh` commands below
-use RPMsg.
+and stops both PRUs on exit.
+
+### Visible playback on Debian 13
+
+Only `visible-` targets pulse OE. We sampled OE switching on a bare
+BeagleBone. The first panel trial on the new image is still ahead.
+
+After the bare-board checks, shut down and disconnect power from the
+board and panels. Fit the Octoscroller and connect the two panels to
+J1 and J2. Boot the new card and confirm the UIO driver is present.
+From `experiments/uio`:
+
+```sh
+make dark             # OE stays high; check that both panels stay dark
+make visible-layout   # first light: 15 seconds, then black
+```
+
+Look for a continuous white diagonal and groups of 1, 2, 3 and 4
+green bars. Stop if the panels light during `dark` or the layout is
+wrong. Then try `make visible-gradient`, `make visible-purple` or
+`make visible-spirals`. The [lab](LAB.md) uses `make visible-lab`
+and `make visible-play`. The probes and stress pattern always run
+with the display blanked.
 
 ### Run the installed gradient
 
-From your Mac, run the copy already built on `nervekit`:
+From your Mac, run the original 5.10 RPMsg player on `nervekit`:
 
 ```sh
 ssh debian@nervekit 'cd ~/nerve-lab-0008 && sh run.sh gradient'

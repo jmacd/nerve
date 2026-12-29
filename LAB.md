@@ -8,7 +8,14 @@ settings for a completely different animation.
 
 ## Start here
 
-Follow [Build and run a new copy](README.md#build-and-run-a-new-copy),
+On Debian 13, follow [Visible playback](README.md#visible-playback-on-debian-13)
+through the layout check first. From `experiments/uio`, use
+`NERVE_MIDI=/dev/snd/midiC1D0 make visible-lab` with your device and
+`make visible-play` for saved calibration. Omitting `visible-` keeps
+the panels dark.
+
+On the original 5.10 installation, follow
+[Build and run a new copy](README.md#build-and-run-a-new-copy),
 including the pin setup after a reboot. On the BeagleBone:
 
 ```sh

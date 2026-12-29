@@ -14,8 +14,8 @@ Even when the artwork changes slowly, the panels need to refresh quickly.
 
 The challenge is to see how far we can push a BeagleBone Black and an
 Octoscroller cape. The display runs on the original Debian image. On a
-second BeagleBone we're [sending frames over UIO](JOURNAL.md#2026-12-28--shared-ddr-on-debian-13)
-with the stock 7.3-bone kernel.
+second BeagleBone we're [checking the dithered rows at 200 Hz](JOURNAL.md#2026-12-28--two-prus-without-panels)
+using UIO on the stock 7.3-bone kernel.
 
 ## Two-PRU animation
 
@@ -198,8 +198,8 @@ Untouched controls keep following the original animation.
   the last row before the next upload. `Present` does both in one call.
 - [PRU1](firmware/prepare.c) uses 12 KiB of shared RAM for one fractional
   remainder per color channel. It maps RGB16 into the lab's low-light
-  range (12 effective input bits), dithers each refresh and prepares
-  five bitplanes for the next row address.
+  range (12 effective input bits), dithers each refresh and [prepares
+  five bitplanes](firmware/rows.h) for the next row address.
 - [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
   words in its local RAM. While blanked it clocks every column, writing
   only the data lines that change after the first column. It exposes for

@@ -330,20 +330,54 @@ UIO changes how Go fills the framebuffer. EDMA would change how PRU1
 fetches a row. At 11.8 us out of 312.5 us per row, we'll keep `memcpy`
 for now.
 
-Next we'll run the dither and bitplane loops on PRU1 and have PRU0
-consume rows at 200 Hz without touching the GPIOs. We'll acknowledge
-each frame after its last row and measure delivery time and late rows
-with both PRUs running.
+## 2026-12-28 — Two PRUs without panels
 
-### Repeat the GPIO-free experiment
+We ran both PRUs on `marine1` with the same [dither and bitplane
+loops](firmware/rows.h) as the display. [PRU1](experiments/uio/produce.c)
+switches DDR banks at the start of a scan and prepares rows in the
+two slots in PRU0's local RAM. [PRU0](experiments/uio/consume.c) checks
+the words for both GPIO banks on every clock of all five planes. It
+allows 312.5 us per row and acknowledges the frame through PRU1 after
+the last row. All the pins stay as they were.
+
+Go steps through 16 shades of gray, each halfway between two exposure
+steps. That gives PRU0 a prediction independent of the framebuffer:
+lanes 0 and 2 trade the extra step with lanes 1 and 3 on every scan.
+We can catch a frozen dither pattern even when the artwork stays the
+same for ten scans.
+
+| `nerve-uio-0002` | 20 fps | Uncapped |
+| --- | ---: | ---: |
+| Artwork frames | 100 | 200 |
+| Measured artwork fps | 20.0 | 100.0 |
+| Refresh Hz | 200.0 | 200.0 |
+| Mean pack (ms) | 0.186 | 0.117 |
+| Mean DDR copy + publish (ms) | 0.568 | 0.478 |
+| Mean DDR copy through last-row reply (ms) | 7.107 | 9.757 |
+| 95th percentile through reply (ms) | 8.167 | 9.906 |
+
+We saw **zero late rows in 1,391 scans**. PRU1 took 135.3 us per row
+on average and at most 141.5 us. PRU0's longest check took 48.8 us.
+Driving the GPIOs will take longer. After the timed runs we flipped
+one bit of blue at (63,63). PRU0 stopped at row address 15, clock 63,
+and the bad frame went unacknowledged.
+
+Uncapped, we counted 398 scans between the first and last of 200
+replies. By the time Go sees a reply, PRU1 has already prepared row
+zero of the next scan. With one upload in flight, a new frame takes
+effect every other scan. The host polls for each reply during this
+experiment; the times include that wait.
+
+### Repeat the GPIO-free experiments
 
 The December 15 Debian 13.8 image has the UIO overlay, TI compiler and
 `/opt/source/py-uio` examples installed. Use an idle board with both
-PRUs stopped and no other users of the UIO memory. To run the installed
-copy from the Mac:
+PRUs stopped and no other users of the UIO memory. From the Mac, run
+the installed single-PRU pixel check or the two-PRU bitplane check:
 
 ```sh
 ssh noyo@marine1 'cd ~/nerve-uio-0001/experiments/uio && make run'
+ssh noyo@marine1 'cd ~/nerve-uio-0002/experiments/uio && make pipeline'
 ```
 
 To build from source, run these commands from the repository root.
@@ -352,7 +386,7 @@ Choose a fresh directory on the board.
 ```sh
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o experiments/uio/frames ./experiments/uio/host
 ssh noyo@marine1 'mkdir ~/nerve-uio && cd ~/nerve-uio && mkdir -p firmware experiments/uio'
-scp firmware/pipeline.h noyo@marine1:nerve-uio/firmware/
-scp experiments/uio/{frames,Makefile,run.py,verify.c} noyo@marine1:nerve-uio/experiments/uio/
-ssh noyo@marine1 'cd ~/nerve-uio/experiments/uio && make run'
+scp firmware/{pipeline.h,rows.h,slots.cmd} noyo@marine1:nerve-uio/firmware/
+scp experiments/uio/{frames,Makefile,run.py,*.h,*.c} noyo@marine1:nerve-uio/experiments/uio/
+ssh noyo@marine1 'cd ~/nerve-uio/experiments/uio && make run && make pipeline'
 ```

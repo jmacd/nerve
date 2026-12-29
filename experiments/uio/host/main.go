@@ -1,4 +1,4 @@
-// Send two-panel RGB16 frames to the GPIO-free PRU1 verifier.
+// Send two-panel RGB16 frames to the GPIO-free UIO experiments.
 package main
 
 import (
@@ -16,16 +16,19 @@ import (
 	"github.com/jmacd/nerve/display"
 )
 
-// Match Frame in firmware/pipeline.h and the mailbox in verify.c.
+// Match Frame in firmware/pipeline.h and the mailbox in mailbox.h.
 type bank [16][display.Size][4]display.RGB
 type mailbox struct {
-	ddr, published, checked, badPixel, copyCycles uint32
+	ddr, published, checked, badPixel, copyCycles                 uint32
+	refreshes, late, maxRow, maxPrep, prepared, prepCycles, fault uint32
 }
 
 type probe struct {
 	box      *mailbox
 	banks    *[2]bank
 	sequence uint32
+	pipeline bool
+	scans    uint32
 }
 
 func pattern(frame *display.Frame, sequence uint32) {
@@ -33,6 +36,16 @@ func pattern(frame *display.Frame, sequence uint32) {
 		for x := range frame[y] {
 			r := uint16(sequence*7919) + uint16(y*display.Size+x)
 			frame[y][x] = display.RGB{R: r, G: ^r, B: r ^ 0xa55a}
+		}
+	}
+}
+
+func halfSteps(frame *display.Frame, sequence uint32) {
+	// PRU0 can predict all five planes from the sequence and scan number.
+	v := uint16(sequence&15)<<12 | 0x800
+	for y := range frame {
+		for x := range frame[y] {
+			frame[y][x] = display.RGB{R: v, G: v, B: v}
 		}
 	}
 }
@@ -55,9 +68,13 @@ func (p *probe) send(corrupt bool) (timing, error) {
 	p.sequence++
 	var frame display.Frame
 	var packed bank
-	pattern(&frame, p.sequence)
+	if p.pipeline {
+		halfSteps(&frame, p.sequence)
+	} else {
+		pattern(&frame, p.sequence)
+	}
 	if corrupt {
-		frame[63][63].B ^= 1
+		frame[63][63].B ^= 0x1000
 	}
 	start := time.Now()
 	pack(&packed, &frame)
@@ -68,11 +85,29 @@ func (p *probe) send(corrupt bool) (timing, error) {
 	atomic.StoreUint32(&p.box.published, p.sequence)
 	sent := time.Now()
 	for atomic.LoadUint32(&p.box.checked) != p.sequence {
+		if fault := atomic.LoadUint32(&p.box.fault); fault != 0 {
+			if corrupt && p.pipeline && fault == 0x10000+15*64+63 {
+				return timing{}, nil
+			}
+			return timing{}, fmt.Errorf("frame %d: PRU0 fault %#x", p.sequence, fault)
+		}
 		if time.Since(sent) > 250*time.Millisecond {
 			return timing{}, fmt.Errorf("frame %d timed out, last checked %d", p.sequence, atomic.LoadUint32(&p.box.checked))
 		}
 	}
 	done := time.Now()
+	t := timing{pack: ready.Sub(start), publish: sent.Sub(ready), throughAck: done.Sub(ready)}
+	if p.pipeline {
+		if corrupt {
+			return timing{}, errors.New("PRU0 accepted the corrupted bitplane")
+		}
+		scans := atomic.LoadUint32(&p.box.refreshes)
+		if scans <= p.scans {
+			return timing{}, fmt.Errorf("frame %d: no complete scan since ack %d", p.sequence, p.scans)
+		}
+		p.scans = scans
+		return t, nil
+	}
 	bad := atomic.LoadUint32(&p.box.badPixel)
 	if corrupt {
 		if bad != 4096 {
@@ -87,12 +122,8 @@ func (p *probe) send(corrupt bool) (timing, error) {
 	if cycles == 0 {
 		return timing{}, fmt.Errorf("frame %d: PRU1 cycle counter stopped", p.sequence)
 	}
-	return timing{
-		pack:       ready.Sub(start),
-		publish:    sent.Sub(ready),
-		throughAck: done.Sub(ready),
-		rowCopy:    time.Duration(cycles) * 5 * time.Nanosecond / 16,
-	}, nil
+	t.rowCopy = time.Duration(cycles) * 5 * time.Nanosecond / 16
+	return t, nil
 }
 
 func report(stage string, samples []time.Duration) {
@@ -118,6 +149,8 @@ func (p *probe) measure(n, fps int) error {
 		defer tick.Stop()
 		label = fmt.Sprintf("%d fps", fps)
 	}
+	var first time.Time
+	var firstScan uint32
 	for i := 0; i < n; i++ {
 		if tick != nil {
 			<-tick.C
@@ -126,20 +159,49 @@ func (p *probe) measure(n, fps int) error {
 		if err != nil {
 			return err
 		}
+		if i == 0 {
+			first, firstScan = time.Now(), p.scans
+		}
 		packTime[i], publish[i], checked[i], rowCopy[i] = t.pack, t.publish, t.throughAck, t.rowCopy
 	}
+	elapsed := time.Since(first).Seconds()
 	fmt.Printf("%s: %d frames verified (us, including first frame)\n", label, n)
 	fmt.Printf("%-18s %8s %8s %8s %8s\n", "stage", "mean", "p95", "p99", "max")
 	report("pack", packTime)
 	report("DDR + publish", publish)
 	report("DDR through ack", checked)
-	report("PRU1 copy/row", rowCopy)
+	if p.pipeline {
+		fmt.Printf("%.1f artwork fps, %.1f Hz refresh (%d scans between first and last ack)\n",
+			float64(n-1)/elapsed, float64(p.scans-firstScan)/elapsed, p.scans-firstScan)
+	} else {
+		report("PRU1 copy/row", rowCopy)
+	}
+	return nil
+}
+
+func (p *probe) runPipeline() error {
+	if err := p.measure(100, 20); err != nil {
+		return err
+	}
+	if err := p.measure(200, 0); err != nil {
+		return err
+	}
+	box := p.box
+	if box.prepared < p.scans*16 || box.prepared > p.scans*16+2 || box.prepCycles == 0 {
+		return fmt.Errorf("inconsistent counters: %d rows prepared, %d scans, %d cycles", box.prepared, p.scans, box.prepCycles)
+	}
+	fmt.Printf("%d scans, %d late rows, PRU0 max %.1f us, PRU1 mean %.1f us, max %.1f us per row\n",
+		p.scans, box.late, float64(box.maxRow)/200, float64(box.prepCycles)/float64(box.prepared)/200, float64(box.maxPrep)/200)
+	if _, err := p.send(true); err != nil {
+		return err
+	}
+	fmt.Println("PRU0 detected the deliberate bitplane error at row 15, clock 63")
 	return nil
 }
 
 func run() (err error) {
-	if len(os.Args) != 2 {
-		return errors.New("use make run to load the verifier and pass the UIO descriptor")
+	if len(os.Args) != 2 && !(len(os.Args) == 3 && os.Args[2] == "pipeline") {
+		return errors.New("use make run or make pipeline to load firmware and pass the UIO descriptor")
 	}
 	fd, err := strconv.Atoi(os.Args[1])
 	if err != nil {
@@ -158,8 +220,12 @@ func run() (err error) {
 	}
 	defer func() { err = errors.Join(err, syscall.Munmap(ddr)) }()
 	p := probe{
-		box:   (*mailbox)(unsafe.Pointer(&local[0x3f00])),
-		banks: (*[2]bank)(unsafe.Pointer(&ddr[0])),
+		box:      (*mailbox)(unsafe.Pointer(&local[0x3f00])),
+		banks:    (*[2]bank)(unsafe.Pointer(&ddr[0])),
+		pipeline: len(os.Args) == 3,
+	}
+	if p.pipeline {
+		return p.runPipeline()
 	}
 	if err := p.measure(100, 20); err != nil {
 		return err

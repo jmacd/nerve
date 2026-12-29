@@ -1,14 +1,9 @@
 // PRU1 only. Read the same 16 RGB16 rows as prepare.c, without scanning.
 #include "pipeline.h"
+#include "mailbox.h"
 #include <string.h>
 
-static volatile uint32_t *const cycles = (volatile uint32_t *)0x2400c;
 static InputRow input;
-
-// PRU1 local RAM, visible to the ARM at PRUSS offset 0x3f00.
-volatile struct {
-  uint32_t ddr, published, checked, badPixel, copyCycles;
-} box __attribute__((location(0x1f00)));
 
 static uint32_t verify(const Frame *frame, uint32_t sequence) {
   unsigned row, y, lane;

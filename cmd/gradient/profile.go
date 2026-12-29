@@ -43,7 +43,11 @@ func (p *profile) report() {
 	}
 	printStage("input + draw", func(f frameTimes) time.Duration { return f.draw })
 	printStage("pack", func(f frameTimes) time.Duration { return f.delivery.Pack })
-	printStage("RPMsg writes", func(f frameTimes) time.Duration { return f.delivery.Write })
+	write := "RPMsg writes"
+	if p.frames[0].delivery.UIO {
+		write = "DDR publish"
+	}
+	printStage(write, func(f frameTimes) time.Duration { return f.delivery.Write })
 	printStage("ack wait", func(f frameTimes) time.Duration { return f.delivery.Ack })
 	printStage("work", func(f frameTimes) time.Duration { return f.frame - f.pacing })
 	printStage("pacing", func(f frameTimes) time.Duration { return f.pacing })
@@ -51,6 +55,10 @@ func (p *profile) report() {
 
 	// Preparation and reception run concurrently with the host and PRU0.
 	perRow := 1 / (200 * float64(rows))
+	if p.frames[0].delivery.UIO {
+		fmt.Printf("PRU1 mean us/row (%d rows): total %.2f\n", rows, float64(prepare)*perRow)
+		return
+	}
 	fmt.Printf("PRU1 mean us/row (%d rows): DDR copy %.2f, dither %.2f, bitplanes + overhead %.2f, total %.2f\n",
 		rows, float64(copied)*perRow, float64(dither)*perRow,
 		float64(prepare-copied-dither)*perRow, float64(prepare)*perRow)

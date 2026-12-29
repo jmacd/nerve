@@ -28,7 +28,7 @@ $(filter prepare-300%,$(ALL_PREPARERS)): FLAGS += --define=MATCH_300
 $(filter prepare-profile% prepare-300-profile%,$(ALL_PREPARERS)): FLAGS += --define=PROFILE
 $(SHUFFLED): FLAGS += --define=SEED_SHUFFLE
 $(ZEROED): FLAGS += --define=SEED_ZERO
-$(ALL_PREPARERS): prepare.c resources.h pipeline.h $(SCRIPT) $(EXAMPLE)/intc_map_1.h Makefile
+$(ALL_PREPARERS): prepare.c resources.h pipeline.h rows.h $(SCRIPT) $(EXAMPLE)/intc_map_1.h Makefile
 	$(CC) $(FLAGS) --output_file=$(@:.out=.obj) -c $<
 	$(CC) $(FLAGS) $(@:.out=.obj) $(LINK) -o $@ -m $(@:.out=.map) $(SCRIPT) \
 		--library=$(PSSP)/lib/rpmsg_lib.lib --library=libc.a

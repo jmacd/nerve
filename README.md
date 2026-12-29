@@ -13,7 +13,9 @@ first. We can trade peak brightness and animation speed for those qualities.
 Even when the artwork changes slowly, the panels need to refresh quickly.
 
 The challenge is to see how far we can push a BeagleBone Black and an
-Octoscroller cape. For now we're experimenting on the original Debian image.
+Octoscroller cape. The display runs on the original Debian image. On a
+second BeagleBone we're [running the player on Debian 13](#blanked-playback-on-debian-13)
+using UIO on the stock 7.3-bone kernel, with the headers disconnected.
 
 ## Two-PRU animation
 
@@ -27,9 +29,84 @@ draw into a 64x64 [`display.Frame`](display/display.go) of linear RGB16
 pixels, indexed `frame[y][x]`. Go targets 20 frames per second; the PRUs
 refresh and dither the display independently.
 
+### Deploy on Debian 13
+
+**Start with a bare BeagleBone Black and both PRUs idle.** We use the
+[Debian 13.8 IoT image with 7.3-bone](https://www.beagleboard.org/distros/beaglebone-black-debian-13-8-2026-12-15-iot-v7-3-x)
+and its stock PRU UIO overlay. See the [card swap notes](JOURNAL.md#before-changing-nervekit)
+before changing `nervekit`.
+
+From the repository root on the Mac, substitute your SSH login:
+
+```sh
+sh experiments/uio/deploy.sh noyo@marine1
+```
+
+The [script](experiments/uio/deploy.sh) cross-compiles the Go programs,
+copies them and the firmware sources to a new `~/nerve-uio-NNNN`
+directory, and builds the PRU images on the board. It runs the two
+[GPIO-free checks](JOURNAL.md#repeat-the-gpio-free-experiments) and
+reads the pin configuration. Both checks deliberately send one bad
+frame; each PRU should report catching it.
+
+On a fresh image HDMI owns three pins. If the final `make pins` check
+fails for that reason, back up `/boot/uEnv.txt`, uncomment
+`disable_uboot_overlay_video=1` and reboot. Run `make pins` again in
+the directory printed by the script. The installed files are ready
+to use once that check passes.
+
+### Blanked playback on Debian 13
+
+**Keep P8 and P9 disconnected for these checks.** The commands below
+drive the 19 J1/J2 pins at 200 Hz with output enable held high. On
+the board, use the directory printed during deployment:
+
+```sh
+cd ~/nerve-uio-0007/experiments/uio   # example on marine1
+make scan
+make stress
+make dark
+NERVE_PROFILE=1 make spirals
+```
+
+From `experiments/uio` on the board, `make layout`, `make purple`,
+`make gradient` and `make spirals` run the timed demos. With a Launch
+Control XL, select its [raw MIDI device](LAB.md#start-here):
+
+```sh
+NERVE_MIDI=/dev/snd/midiC1D0 make lab
+NERVE_PATTERN=clouds NERVE_DURATION=30s make play
+```
+
+`play` requires a saved calibration. Use `ssh -t` for interactive
+sessions. The launcher passes the open UIO descriptor to the player
+and stops both PRUs on exit.
+
+### Visible playback on Debian 13
+
+Only `visible-` targets pulse OE. We sampled OE switching on a bare
+BeagleBone. The first panel trial on the new image is still ahead.
+
+After the bare-board checks, shut down and disconnect power from the
+board and panels. Fit the Octoscroller and connect the two panels to
+J1 and J2. Boot the new card and confirm the UIO driver is present.
+From `experiments/uio`:
+
+```sh
+make dark             # OE stays high; check that both panels stay dark
+make visible-layout   # first light: 15 seconds, then black
+```
+
+Look for a continuous white diagonal and groups of 1, 2, 3 and 4
+green bars. Stop if the panels light during `dark` or the layout is
+wrong. Then try `make visible-gradient`, `make visible-purple` or
+`make visible-spirals`. The [lab](LAB.md) uses `make visible-lab`
+and `make visible-play`. The probes and stress pattern always run
+with the display blanked.
+
 ### Run the installed gradient
 
-From your Mac, run the copy already built on `nervekit`:
+From your Mac, run the original 5.10 RPMsg player on `nervekit`:
 
 ```sh
 ssh debian@nervekit 'cd ~/nerve-lab-0008 && sh run.sh gradient'
@@ -196,8 +273,8 @@ Untouched controls keep following the original animation.
   the last row before the next upload. `Present` does both in one call.
 - [PRU1](firmware/prepare.c) uses 12 KiB of shared RAM for one fractional
   remainder per color channel. It maps RGB16 into the lab's low-light
-  range (12 effective input bits), dithers each refresh and prepares
-  five bitplanes for the next row address.
+  range (12 effective input bits), dithers each refresh and [prepares
+  five bitplanes](firmware/rows.h) for the next row address.
 - [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
   words in its local RAM. While blanked it clocks every column, writing
   only the data lines that change after the first column. It exposes for

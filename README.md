@@ -29,27 +29,45 @@ draw into a 64x64 [`display.Frame`](display/display.go) of linear RGB16
 pixels, indexed `frame[y][x]`. Go targets 20 frames per second; the PRUs
 refresh and dither the display independently.
 
-### Blanked playback on Debian 13
+### Deploy on Debian 13
 
-**Start with a bare board with P8 and P9 disconnected.** The UIO
-commands below drive the 19 J1/J2 pins at 200 Hz and hold output
-enable high throughout.
-These commands run the same Go artwork and calibration lab as the
-original display. The [journal](JOURNAL.md#2026-12-28--artwork-over-uio)
-records the timings and the steps for trying a new card on `nervekit`.
+**Start with a bare BeagleBone Black and both PRUs idle.** We use the
+[Debian 13.8 IoT image with 7.3-bone](https://www.beagleboard.org/distros/beaglebone-black-debian-13-8-2026-12-15-iot-v7-3-x)
+and its stock PRU UIO overlay. See the [card swap notes](JOURNAL.md#before-changing-nervekit)
+before changing `nervekit`.
 
-On `marine1`, from the Mac:
+From the repository root on the Mac, substitute your SSH login:
 
 ```sh
-ssh noyo@marine1 'cd ~/nerve-uio-0004/experiments/uio && make dark'
-ssh noyo@marine1 'cd ~/nerve-uio-0004/experiments/uio && NERVE_PROFILE=1 make spirals'
+sh experiments/uio/deploy.sh noyo@marine1
 ```
 
-To deploy a fresh copy, follow the [UIO build instructions](JOURNAL.md#repeat-the-gpio-free-experiments).
-Keep the stock PRU UIO overlay. For GPIO runs, set
-`disable_uboot_overlay_video=1` in `/boot/uEnv.txt` and reboot to
-release the three HDMI pins. Run `make scan` and `make stress` before
-playing artwork.
+The [script](experiments/uio/deploy.sh) cross-compiles the Go programs,
+copies them and the firmware sources to a new `~/nerve-uio-NNNN`
+directory, and builds the PRU images on the board. It runs the two
+[GPIO-free checks](JOURNAL.md#repeat-the-gpio-free-experiments) and
+reads the pin configuration. Both checks deliberately send one bad
+frame; each PRU should report catching it.
+
+On a fresh image HDMI owns three pins. If the final `make pins` check
+fails for that reason, back up `/boot/uEnv.txt`, uncomment
+`disable_uboot_overlay_video=1` and reboot. Run `make pins` again in
+the directory printed by the script. The installed files are ready
+to use once that check passes.
+
+### Blanked playback on Debian 13
+
+**Keep P8 and P9 disconnected for these checks.** The commands below
+drive the 19 J1/J2 pins at 200 Hz with output enable held high. On
+the board, use the directory printed during deployment:
+
+```sh
+cd ~/nerve-uio-0007/experiments/uio   # example on marine1
+make scan
+make stress
+make dark
+NERVE_PROFILE=1 make spirals
+```
 
 From `experiments/uio` on the board, `make layout`, `make purple`,
 `make gradient` and `make spirals` run the timed demos. With a Launch

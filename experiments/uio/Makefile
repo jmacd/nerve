@@ -21,7 +21,12 @@ uio-scan.out uio-stress.out uio-visible.out: $(FIRMWARE)/scan.c $(FIRMWARE)/pipe
 
 ART = layout purple gradient spirals lab play
 VISIBLE = $(addprefix visible-,$(ART))
-.PHONY: run pipeline scan stress dark $(ART) $(VISIBLE)
+.PHONY: firmware pins run pipeline scan stress dark $(ART) $(VISIBLE)
+firmware: verify.out consume.out produce.out uio-scan.out uio-stress.out uio-visible.out
+
+pins:
+	python3 -B -c 'from panel_pins import check_pins; check_pins(); print("J1/J2 pins ready")'
+
 run: verify.out
 	PYTHONPATH=$(PYUIO)/src python3 -B run.py
 

@@ -380,17 +380,8 @@ ssh noyo@marine1 'cd ~/nerve-uio-0001/experiments/uio && make run'
 ssh noyo@marine1 'cd ~/nerve-uio-0002/experiments/uio && make pipeline'
 ```
 
-To build from source, run these commands from the repository root.
-Choose a fresh directory on the board.
-
-```sh
-GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o experiments/uio/frames ./experiments/uio/host
-GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o experiments/uio/ ./cmd/gradient ./cmd/lab
-ssh noyo@marine1 'mkdir ~/nerve-uio && cd ~/nerve-uio && mkdir -p firmware experiments/uio'
-scp firmware/{pipeline.h,rows.h,slots.cmd,scan.c} noyo@marine1:nerve-uio/firmware/
-scp experiments/uio/{frames,gradient,lab,Makefile,*.py,*.h,*.c} noyo@marine1:nerve-uio/experiments/uio/
-ssh noyo@marine1 'cd ~/nerve-uio/experiments/uio && make run && make pipeline'
-```
+The [deployment script](README.md#deploy-on-debian-13) builds a fresh
+copy and runs both checks.
 
 ## 2026-12-28 — Blanked GPIO scans on Debian 13
 
@@ -511,3 +502,15 @@ existing two-second artwork watchdog, claims OE high first and
 clears both DDR banks. It refuses a held UIO lock, a busy line or
 a core that stays active. Both pads on P9-41 and both on P9-42 must
 already be inputs. The next check is the [layout on the panels](README.md#visible-playback-on-debian-13).
+
+## 2026-12-28 — Rehearsing deployment
+
+We ran `sh experiments/uio/deploy.sh noyo@marine1` twice on the
+configured Debian 13 board. It created `nerve-uio-0006` and
+`nerve-uio-0007` with identical ARM binaries. Each copy built all six
+PRU images and passed the pixel, bitplane and pin checks. The earlier
+installation and `/boot/uEnv.txt` stayed intact.
+
+In `nerve-uio-0007` we ran `make dark` separately. The player delivered
+20.0 fps at 199.9 Hz refresh with zero late rows. Both PRUs stopped
+and the pins returned to inputs.

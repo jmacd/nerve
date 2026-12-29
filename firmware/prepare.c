@@ -50,6 +50,9 @@ static void connect(void) {
 }
 
 static void seed(void) {
+#ifdef SEED_ZERO
+  memset(errors, 0, ROWS * sizeof(*errors));
+#else
   unsigned row, x, lane;
   for (row = 0; row < ROWS; row++) {
     for (x = 0; x < CLOCKS; x++) {
@@ -59,22 +62,126 @@ static void seed(void) {
       }
     }
   }
+#ifdef SEED_SHUFFLE
+  // Each 16x16 tile already contains all 256 phases. Shuffle whole RGB
+  // triples in place, with a different, repeatable permutation per tile.
+  {
+    uint32_t state = 1;
+    for (lane = 0; lane < LANES; lane++) {
+      for (x = 0; x < CLOCKS; x += 16) {
+        unsigned i;
+        for (i = ROWS * 16 - 1; i > 0; i--) {
+          unsigned j;
+          Error tmp;
+          state ^= state << 13;
+          state ^= state >> 17;
+          state ^= state << 5;
+          j = state % (i + 1);
+          tmp = errors[i / 16][x + i % 16][lane];
+          errors[i / 16][x + i % 16][lane] = errors[j / 16][x + j % 16][lane];
+          errors[j / 16][x + j % 16][lane] = tmp;
+        }
+      }
+    }
+  }
+#endif
+#endif
 }
 
-// RGB16 full scale maps to just under 16 us, the tested low-light range.
+#ifdef MATCH_300
+// At 300 Hz, deliver two 200 Hz scans' worth of light over three scans.
+// Split 2*(value >> 4) + phase across the two input bytes. Encode each
+// part 3*q+r as 4*q+r. Adding one makes the remainders carry at 3, so
+// shifting their sum right by two gives the exact quotient by three.
+static uint16_t upper[256];
+static uint8_t lower[3][256];
+static unsigned phase;
+
+static void initThirds(void) {
+  unsigned i, p;
+  for (i = 0; i < 256; i++) {
+    unsigned hi = 32 * i;
+    upper[i] = hi + hi / 3;
+    for (p = 0; p < 3; p++) {
+      unsigned lo = 2 * (i >> 4) + p;
+      lower[p][i] = lo + lo / 3 + 1;
+    }
+  }
+  phase = 0;
+}
+#endif
+
 static inline unsigned dither(uint16_t value, uint8_t *error) {
+#ifdef MATCH_300
+  unsigned target = ((unsigned)upper[value >> 8] + lower[phase][(uint8_t)value]) >> 2;
+  unsigned sum = target + *error;
+#else
   unsigned sum = (value >> 4) + *error;
+#endif
   *error = (uint8_t)sum;
   return sum >> 8;
 }
 
+// The widest group of data pins spans six bits. Space the bits of each
+// intensity six apart so one word holds that group for all five planes.
+#define PLANE_STRIDE 6
+#if PLANES * PLANE_STRIDE > 32
+#error The packed GPIO groups must fit in one word
+#endif
+static uint32_t spread[1u << PLANES];
+
+static void initSpread(void) {
+  unsigned value, bit;
+  for (value = 0; value < (1u << PLANES); value++) {
+    uint32_t word = 0;
+    for (bit = 0; bit < PLANES; bit++)
+      word |= ((value >> bit) & 1u) << (bit * PLANE_STRIDE);
+    spread[value] = word;
+  }
+}
+
+static inline void pack(volatile OutputRow *out, unsigned x,
+                        const unsigned *r, const unsigned *g, const unsigned *b) {
+  // GPIO0[22:27], GPIO2[1:5] and GPIO2[22:24], in increasing pin order.
+  uint32_t bank0 = spread[b[2]] | (spread[r[1]] << 1) |
+                   (spread[b[1]] << 4) | (spread[r[2]] << 5);
+  uint32_t low2 = spread[g[2]] | (spread[r[0]] << 1) | (spread[g[0]] << 2) |
+                  (spread[g[1]] << 3) | (spread[b[0]] << 4);
+  uint32_t high2 = spread[r[3]] | (spread[g[3]] << 1) | (spread[b[3]] << 2);
+  unsigned bit;
+  for (bit = 0; bit < PLANES; bit++) {
+    out->plane[bit][x].bank0 = (bank0 & 0x33u) << 22;
+    out->plane[bit][x].bank2 = ((low2 & 0x1fu) << 1) | ((high2 & 7u) << 22);
+    bank0 >>= PLANE_STRIDE;
+    low2 >>= PLANE_STRIDE;
+    high2 >>= PLANE_STRIDE;
+  }
+}
+
 static InputRow input;
 
+#ifdef PROFILE
+// Totals between acknowledgements, not just for the first scan of a
+// frame. The two-second artwork watchdog keeps them within 32 bits.
+static struct {
+  uint32_t rows, prepare, copy, dither, receive;
+} timing;
+#endif
+
 static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) {
-  unsigned x, bit, lane;
+  unsigned x, lane;
+#ifdef PROFILE
+  uint32_t start, ditherCycles = 0;
+#endif
   memcpy(&input, src, sizeof(input));
+#ifdef PROFILE
+  timing.copy += PRU1_CTRL.CYCLE;
+#endif
   for (x = 0; x < CLOCKS; x++) {
     unsigned r[LANES], g[LANES], b[LANES];
+#ifdef PROFILE
+    start = PRU1_CTRL.CYCLE;
+#endif
     for (lane = 0; lane < LANES; lane++) {
       const RGB *p = &input.column[x].lane[lane];
       Error *e = &errors[row][x][lane];
@@ -82,20 +189,33 @@ static void prepare(volatile OutputRow *out, const InputRow *src, unsigned row) 
       g[lane] = dither(p->g, &e->g);
       b[lane] = dither(p->b, &e->b);
     }
-    for (bit = 0; bit < PLANES; bit++) {
-#define PIN(value, pin) ((((value) >> bit) & 1u) << (pin))
-      out->plane[bit][x].bank0 =
-          PIN(r[1], 23) | PIN(b[1], 26) | PIN(r[2], 27) | PIN(b[2], 22);
-      out->plane[bit][x].bank2 =
-          PIN(r[0], 2) | PIN(g[0], 3) | PIN(b[0], 5) | PIN(g[1], 4) |
-          PIN(g[2], 1) | PIN(r[3], 22) | PIN(g[3], 23) | PIN(b[3], 24);
-#undef PIN
-    }
+#ifdef MATCH_300
+    // Stagger adjacent clocks, keeping RGB together. 16*64 clocks per
+    // scan advances each pixel's phase by one modulo three.
+    if (++phase == 3) phase = 0;
+#endif
+#ifdef PROFILE
+    ditherCycles += PRU1_CTRL.CYCLE - start;
+#endif
+    pack(out, x, r, g, b);
   }
+#ifdef PROFILE
+  timing.dither += ditherCycles;
+#endif
 }
 
 static void reply(uint16_t peer, uint32_t frame, uint32_t maxPrep, uint32_t fault) {
+#ifdef PROFILE
+  uint32_t stats[11];
+  stats[6] = timing.rows;
+  stats[7] = timing.prepare;
+  stats[8] = timing.copy;
+  stats[9] = timing.dither;
+  stats[10] = timing.receive;
+  memset(&timing, 0, sizeof(timing));
+#else
   uint32_t stats[6];
+#endif
   stats[0] = frame;
   stats[1] = pipe->consumed / ROWS;
   stats[2] = pipe->late;
@@ -112,6 +232,13 @@ int main(void) {
   unsigned pending = 0, awaiting = 0;
   uint16_t peer = 0, dst, len;
   CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
+#ifdef PROFILE
+  memset(&timing, 0, sizeof(timing));
+#endif
+  initSpread();
+#ifdef MATCH_300
+  initThirds();
+#endif
   seed();
   connect();
   if (!banks) __halt();
@@ -132,6 +259,9 @@ int main(void) {
     // Consume at most one fragment between rows, draining coalesced kicks
     // while the two output slots are full.
     if (pending && !awaiting) {
+#ifdef PROFILE
+      uint32_t start = PRU1_CTRL.CYCLE;
+#endif
       int16_t result = pru_rpmsg_receive(&transport, &peer, &dst, payload.bytes, &len);
       if (result == PRU_RPMSG_NO_BUF_AVAILABLE) {
         pending = 0;
@@ -145,6 +275,9 @@ int main(void) {
         }
         memcpy((uint8_t *)&banks[(active + 1) & 1] + offset * sizeof(payload.packet.column),
                payload.packet.column, sizeof(payload.packet.column));
+#ifdef PROFILE
+        timing.receive += PRU1_CTRL.CYCLE - start;
+#endif
         packet++;
         if (packet % PACKETS == 0) awaiting = 1;
       }
@@ -163,6 +296,10 @@ int main(void) {
       PRU1_CTRL.CTRL_bit.CTR_EN = 1;
       prepare(out, &banks[active & 1].row[row], row);
       cycles = PRU1_CTRL.CYCLE;
+#ifdef PROFILE
+      timing.rows++;
+      timing.prepare += cycles;
+#endif
       if (cycles > maxPrep) maxPrep = cycles;
       out->frame = active;
       pipe->produced = ++next;

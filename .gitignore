@@ -8,6 +8,7 @@
 /firmware/*.obj
 /firmware/*.map
 /firmware/gradient
+/firmware/lab
 
 # Test binary, built with `go test -c`
 *.test

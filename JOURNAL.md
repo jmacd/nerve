@@ -1,0 +1,289 @@
+# Optimization journal
+
+We're trying to make the 64x64 display respond more quickly to live
+input while keeping smooth color, steady light and a 200 Hz refresh.
+The [profiling instructions](README.md#measuring-the-display-pipeline)
+apply to every pattern.
+
+## 2026-12-28 — Where does a frame go?
+
+On `nervekit` the gradient kept up with the 20 fps ticker. The first
+spirals run with the Launch Control XL (`nerve-lab-0009`) managed
+16.7 fps. Both runs refreshed at 199.9 Hz with zero late rows.
+
+We added an optional profiling build of PRU1 and timed the Go stages.
+The ordinary PRU1 instruction section was byte-for-byte identical to
+the previous build. With profiling on and the ticker off, we measured
+the following in `nerve-lab-0010`:
+
+| ARM wall time (ms) | Dark mean | Spirals mean | Spirals p95 |
+| --- | ---: | ---: | ---: |
+| Input and drawing | 0.002 | 47.909 | 48.819 |
+| Packing | 0.944 | 0.563 | 0.657 |
+| 64 RPMsg writes | 2.160 | 1.880 | 2.174 |
+| Waiting for acknowledgement | 6.923 | 9.588 | 10.209 |
+| Whole frame | 10.133 | 60.048 | 60.300 |
+
+Dark sent 198 black frames at 98.7 fps. Spirals sent 500 frames at
+16.7 fps. Its shortest and longest frames took 55.186 and 65.044 ms:
+close to 11 and 13 refreshes, with the mean near 12.
+
+| PRU1 mean time per row (us) | Dark | Spirals |
+| --- | ---: | ---: |
+| DDR copy | 12.49 | 12.48 |
+| Dithering | 67.84 | 67.84 |
+| Bitplanes and overhead | 166.25 | 166.25 |
+| Total preparation | 246.58 | 246.57 |
+
+PRU1 ran concurrently with the ARM and PRU0. Preparing a row took about
+79% of the 312.5 us available. The largest share went to packing the
+GPIO words and loop overhead. Receiving and storing a whole upload on
+PRU1 took 0.493 ms for spirals.
+
+## 2026-12-28 — Draw while the display finishes the previous frame
+
+The 9.588 ms wait was longer than packing and sending all 64 packets.
+After the last write, Go can already reuse the artwork buffer. We moved
+the acknowledgement read to just before the next upload. This keeps one
+frame in flight, with no extra render queue. We still check every reply,
+including the last one before blanking.
+
+With the same drawing and upload costs, hiding the entire wait would
+give us about 50.5 ms per frame, or 19.8 fps. Dark has almost no work
+to overlap. It ran at 98.4 fps in `nerve-lab-0011`, with 199.9 Hz refresh
+and zero late rows.
+
+We ran spirals twice on `nervekit` with the same Go binary, PRU firmware
+and Launch Control XL. Each command lights the panels for 30 seconds.
+
+```sh
+cd ~/nerve-lab-0011
+export NERVE_PROFILE=1 NERVE_FPS=0 NERVE_MIDI=/dev/snd/midiC1D0
+NERVE_PIPELINE=0 sh run.sh spirals
+NERVE_PIPELINE=1 sh run.sh spirals
+```
+
+| Spirals | Wait immediately | Draw before waiting |
+| --- | ---: | ---: |
+| Frames | 500 | 622 |
+| Artwork fps | 16.6 | 20.7 |
+| Mean input and drawing (ms) | 48.586 | 45.874 |
+| Mean packing (ms) | 0.546 | 0.542 |
+| Mean RPMsg writes (ms) | 1.894 | 1.745 |
+| Mean acknowledgement wait (ms) | 8.968 | 0.091 |
+| Mean frame (ms) | 60.118 | 48.310 |
+| 95th percentile frame (ms) | 60.381 | 50.295 |
+| Refresh Hz | 199.9 | 199.9 |
+| Late rows | 0 | 0 |
+| Maximum PRU0 row (us) | 197.8 | 197.7 |
+| Mean PRU1 preparation (us/row) | 246.57 | 246.57 |
+| Maximum PRU1 preparation (us) | 252.0 | 250.8 |
+
+We delivered 24% more artwork frames. Of the 11.808 ms saved per frame,
+8.877 ms came from spending less time blocked on the reply. The display
+still takes a full scan to show the frame. Most replies were waiting
+for Go by the time it asked for them.
+
+Input and drawing also took 2.712 ms less on average, which explains
+most of the gain beyond our estimate. We haven't isolated why. The MIDI
+receive counter advanced by 48 bytes across the pair of runs. For a
+repeatable comparison without live input, unset `NERVE_MIDI`.
+
+We kept pipelining on by default. At 20 fps we have 50 ms to deliver
+each frame. The pipelined mean fits, though the 95th percentile still
+slightly exceeds that budget.
+
+## 2026-12-28 — Pack five bitplanes at once
+
+PRU1 spent about two thirds of its preparation time packing bitplanes
+and doing loop bookkeeping. `dispru prepare-profile.out` showed that the
+inner loop loaded the same 12 channel values from the stack five times
+per column, once for each plane.
+
+The widest group of GPIO pins spans six bits. Five groups of six fit
+in one 32-bit word. We built a 128-byte table that spreads the bits of
+each intensity six positions apart. For example, 5 (binary 101) sets
+bits 0 and 12. Shifting this word to a pin's position places that
+channel in all five planes at once.
+
+We combine the channels into three words, one each for GPIO0 pins 22-27
+and GPIO2 pins 1-5 and 22-24. The inner loop extracts one plane and
+shifts the three words by six. It went from 63 to 14 instructions per
+plane, with no channel reloads.
+
+Before running the firmware, we compiled the old and new packing code
+on the BeagleBone's ARM. For each of the five planes we tried every
+12-channel on/off combination, varying the other bits across 64 columns.
+All 13,107,200 GPIO words matched.
+
+We kept the Go binary, PRU0 and launcher identical and ran
+`NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh dark` in each directory.
+
+| Time per row (us) | Original (`nerve-lab-0011`, `9e0be8d`) | Packed (`nerve-lab-0012`) |
+| --- | ---: | ---: |
+| Mean DDR copy | 12.49 | 12.44 |
+| Mean dithering | 67.84 | 67.84 |
+| Mean bitplanes and overhead | 166.25 | 66.41 |
+| Mean PRU1 preparation | 246.58 | 146.69 |
+| Maximum PRU1 preparation | 248.4 | 149.7 |
+| Maximum PRU0 row | 197.4 | 197.7 |
+| Mean time left in the 312.5 us budget for PRU1 | 65.92 | 165.81 |
+
+Packing and overhead fell by 60%, and total preparation fell by 41%.
+Both runs refreshed at 199.9 Hz with zero late rows. Black frame
+delivery stayed about the same (99.7 vs. 99.4 fps). We gained nearly
+100 us per row for PRU1. PRU0 now takes longer than PRU1 at their
+observed maxima, so the scanner is the next place to look for a higher
+refresh rate.
+
+## 2026-12-28 — Write changes to the data pins
+
+PRU0 clocks 64 columns on each of five planes. The original loop issued
+four data writes and two clock writes per column, even when two adjacent
+columns were identical.
+
+We tried a hardware loop in PRU assembly. It loaded the two GPIO words
+together, kept the masks in registers and prepared the next column while
+the clock was low. It still issued all six writes. The mean on black
+frames went from 196.8 to 197.2 us per row. We dropped the assembly.
+
+Instead, [the C loop](firmware/scan.c) establishes every data pin on
+the first column of each plane. After that it sends a CLEAR only for
+falling bits and a SET only for rising bits. We keep all 64 clock pulses
+and the original programmed delays. The time saved is spent blanked.
+
+We compared the two C loops with output enable held high. A temporary
+scanner timed the row before the wait for the 312.5 us deadline. For the
+fixed patterns we averaged 256 rows. For the spirals we used a running
+average over the 30-second animation with the ticker off and no MIDI.
+
+| Mean PRU0 time per row (us) | Original (`3422462`) | Changes only |
+| --- | ---: | ---: |
+| All black | 196.8 | 142.3 |
+| Complementary pin patterns, four columns each | 196.8 | 148.5 |
+| Complementary pin patterns, one column each | 196.8 | 197.2 |
+| Spirals | 196.7 | 149.4 |
+
+The spirals took 24% less PRU0 time, saving 47.3 us per row. Both runs
+delivered 21.3 artwork fps at 199.9 Hz with zero late rows. Alternating
+the pins every column still needs all four data writes, so we kept the
+200 Hz target. Black frames alone now overstate the available margin.
+
+On the BeagleBone's ARM we ran the selected `shift` function against
+simulated registers for all 4,096 by 4,096 transitions of the 12 data
+lines. The values at the clock edges, pin masks, clock count and latch
+sequence matched. The normal scanner is installed in `nerve-lab-0014`;
+`nerve-lab-0012` has the original loop with the same Go and PRU1 binaries.
+
+We then watched both patterns on the panels with the normal scanner.
+The white diagonal crossed the seam and the green bars counted up from
+one to four. The spirals looked clean with MIDI enabled. Both runs held
+20.0 artwork fps and 199.9 Hz refresh with zero late rows. The longest
+row took 143.6 us for layout and 152.9 us for spirals.
+
+## 2026-12-28 — Is 300 Hz better?
+
+**We preferred 200 Hz.** The spirals showed visible banding at 300 Hz
+with matched light. The brighter 300 Hz version had similar or slightly
+less banding. We kept 200 Hz as the default.
+
+In `nerve-lab-0015` we shortened the row period from 62,500 to 41,667
+PRU cycles (312.5 to 208.3 us). The scanner's exposure delays stayed
+the same. At 20 artwork fps that gives us 15 scans instead of 10 per
+artwork frame. Using the original light per scan commands 50% more light
+per second.
+
+For a comparison at the same average light, PRU1 distributes two scans'
+worth of each steady color over three. For a 12-bit target `v`, it feeds
+`floor((2*v + phase)/3)` into the fractional accumulator, cycling through
+phases 0, 1 and 2. The three contributions sum to `2*v`, including near
+black. We checked the light and final remainder for all 4,096 levels,
+three starting phases and 256 initial remainders on the ARM.
+
+### Row budget
+
+The first matched implementation spent 204.48 us preparing a row on
+average and missed 5,906 row deadlines in the uncapped profiling run.
+Two lookup tables and an unsigned shift brought that down to 188.63 us
+and zero late rows. The tables use 1,280 bytes of PRU1 local memory.
+
+`stress` runs the alternating-column case from the previous experiment
+with output disabled. We ran `NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh stress`
+with the three refresh settings below.
+
+| Blanked stress | 200 Hz | 300 Hz matched | 300 Hz brighter |
+| --- | ---: | ---: | ---: |
+| Measured refresh (Hz) | 199.9 | 299.7 | 299.7 |
+| Maximum PRU0 row (us) | 197.9 | 198.0 | 198.4 |
+| Maximum PRU1 preparation (us) | 148.9 | 191.4 | 148.2 |
+| Late rows | 0 | 0 | 0 |
+
+The slowest observed row left about 10 us at 300 Hz. Black pixels alone
+would have suggested much more room: the ordinary 300 Hz scanner took
+at most 142.3 us with black pixels.
+
+### Visual comparison
+
+We ran each version for 30 seconds with three seconds of darkness
+between them. MIDI and profiling were off, with pipelining on and the
+artwork target at 20 fps.
+
+```sh
+cd ~/nerve-lab-0015
+sh run.sh spirals
+NERVE_REFRESH=300 sh run.sh spirals
+NERVE_REFRESH=300 NERVE_BRIGHT=1 sh run.sh spirals
+```
+
+| Spirals | 200 Hz | 300 Hz matched | 300 Hz brighter |
+| --- | ---: | ---: | ---: |
+| Artwork fps | 20.0 | 19.8 | 20.0 |
+| Measured refresh (Hz) | 199.9 | 299.7 | 299.7 |
+| Maximum PRU0 row (us) | 152.6 | 150.8 | 152.4 |
+| Maximum PRU1 preparation (us) | 148.1 | 189.6 | 151.0 |
+| Late rows | 0 | 0 | 0 |
+
+The brighter version used the original dithering and still showed
+banding. The cause remains open. Meeting every row deadline tells us
+the scanner kept up; the panels settled which version we liked.
+
+## 2026-12-28 — Do the bands follow the starting phases?
+
+On a second look, both 300 Hz versions had better purples. The bands
+were vertical and fixed on the display. On each panel, columns 0-7
+and 24-31 looked dimmer than columns 8-23.
+
+That 8-16-8 grouping also appears in PRU1's starting remainders. At a
+given shift clock, the second lane adds 128 to the row offset modulo
+256. Columns 8-15 and 16-23 get the same sequence, as do 0-7 and 24-31.
+
+In `nerve-lab-0016` we ran the [phase comparison](README.md#comparing-dither-phases)
+twice: original, shuffled, then all zero. We kept matched 300 Hz light,
+the 20 fps artwork target and the same spirals, with MIDI off. Each run
+lasted 30 seconds with three seconds of darkness between runs.
+
+The shuffle changed 4,075 of 4,096 starting values. Each 16x16 patch
+still contained every phase exactly once. The third run removed the
+spatial seed pattern entirely. All six runs refreshed at 299.7 Hz with
+zero late rows.
+
+We couldn't see a difference between the three versions. That weakens
+the case for the starting pattern as the cause of the bands. All three
+still accumulated fractional light and used the same scan timing.
+
+## 2026-12-28 — Is one side of a pair brighter?
+
+On each panel, columns 0-15 and 16-31 share the same 16 row addresses.
+The brighter middle would mean the second lane was brighter at addresses
+0-7 and the first lane was brighter at addresses 8-15.
+
+In `nerve-lab-0017` we ran `NERVE_REFRESH=300 sh run.sh purple`. We lit
+both lanes, then each alone. The stationary field requested 2 us of red
+and 4 us of blue on every scan, so the accumulator never had a fraction
+to carry. The display refreshed at 299.7 Hz with zero late rows.
+
+The purple looked flat, with no visible bands. At this exposure we saw
+no fixed brightness difference within a lane or from lighting its partner.
+The field also removed motion, color gradients and changes in pixel data
+along the shift register. We still need to separate those effects from
+fractional dithering.

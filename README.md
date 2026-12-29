@@ -17,6 +17,11 @@ Octoscroller cape. For now we're experimenting on the original Debian image.
 
 ## Two-PRU animation
 
+The [Launch Control XL lab manual](LAB.md) covers playing the display,
+tuning color and brightness, and saving a device calibration that works
+with any artwork. Both the lab and the standalone player run on the
+BeagleBone.
+
 The [gradient](cmd/gradient/main.go) and [spirals](cmd/gradient/spirals.go)
 draw into a 64x64 [`display.Frame`](display/display.go) of linear RGB16
 pixels, indexed `frame[y][x]`. Go targets 20 frames per second; the PRUs
@@ -53,9 +58,9 @@ These commands use `~/nerve-display` so the installed lab stays intact.
 On the host, build the ARM program and copy it with the firmware sources:
 
 ```sh
-GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o firmware/gradient ./cmd/gradient
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o firmware/ ./cmd/gradient ./cmd/lab
 ssh debian@nervekit 'mkdir -p ~/nerve-display'
-scp firmware/gradient firmware/Makefile firmware/*.c firmware/*.h \
+scp firmware/gradient firmware/lab firmware/Makefile firmware/*.c firmware/*.h \
     firmware/slots.cmd firmware/run.sh debian@nervekit:nerve-display/
 ```
 
@@ -67,10 +72,92 @@ set to input. The pin experiment leaves the board in this state.
 cd ~/nerve-display
 make
 sh run.sh dark      # check frame delivery and timing with black pixels
+sh run.sh stress    # switch every data pin on every clock, output disabled
 sh run.sh layout    # inspect panel order for 15 seconds
+sh run.sh purple    # compare both RGB lanes together and separately
 sh run.sh gradient  # watch the moving gradient for 30 seconds
 sh run.sh spirals   # play two spirals for 30 seconds, with or without MIDI
+NERVE_MIDI=/dev/snd/midiC1D0 sh run.sh lab   # tune with the Launch Control XL
+NERVE_PATTERN=spirals sh run.sh play         # use saved calibration without MIDI
 ```
+
+### Measuring the display pipeline
+
+Use `dark` to measure frame delivery with black pixels. Use `stress` to
+exercise the busiest scan loop for two seconds. PRU0 keeps the panels
+blank while alternating all twelve data lines on every clock.
+Use the same settings with any artwork to include rendering.
+See the [optimization journal](JOURNAL.md) for measurements on `nervekit`.
+
+```sh
+NERVE_PROFILE=1 sh run.sh dark
+NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh dark
+NERVE_PROFILE=1 NERVE_FPS=0 sh run.sh spirals
+```
+
+`NERVE_FPS` sets the artwork target (1 to 200, default 20). Zero removes
+the ticker. Panel refresh is independent of this setting. By default Go
+draws the next frame before reading the previous acknowledgement.
+Set `NERVE_PIPELINE=0` to wait immediately after each upload.
+
+`NERVE_PROFILE=1` selects the profiling build of PRU1 and prints timings after
+the panels go dark. The ARM table covers the artwork frames, excluding
+the initial and final blank uploads. **Work** includes input and drawing,
+packet packing, 64 RPMsg writes and the time still spent waiting for a
+reply. **Frame** includes work and any wait for the ticker. The first
+pipelined frame has no previous reply to wait for, and the last interval
+includes draining the final reply.
+
+PRU1 reports time spent receiving each upload and preparing each row
+across all refreshes. It measures the DDR copy and dither loop separately.
+The rest of preparation includes bitplane packing, loop overhead and the
+extra clock reads. The PRUs run concurrently with Go, so their times
+overlap the ARM timings. Use the default build for comparison.
+
+### Comparing refresh rates
+
+**Use 200 Hz for artwork.** It looked best on our panels. We saw banding
+on the spirals at 300 Hz, even with zero late rows.
+
+```sh
+NERVE_REFRESH=300 sh run.sh stress              # output disabled
+sh run.sh spirals                               # 200 Hz baseline
+NERVE_REFRESH=300 sh run.sh spirals              # match average light
+NERVE_REFRESH=300 NERVE_BRIGHT=1 sh run.sh spirals  # 50% more commanded light
+```
+
+Both 300 Hz experiments keep the 1 us minimum pulse. By default at
+300 Hz, PRU1 distributes two scans' worth of light over three scans.
+`NERVE_BRIGHT=1` keeps the original light per scan, increasing average
+LED power. The comparison matches programmed exposure, not measured
+optical brightness.
+
+### Comparing dither phases
+
+Run `make seeds` on the BeagleBone to build the extra PRU1 images. The
+following runs use matched light at 300 Hz. Leave `NERVE_MIDI` unset.
+
+```sh
+NERVE_REFRESH=300 NERVE_SEED=original sh run.sh spirals
+NERVE_REFRESH=300 NERVE_SEED=shuffle sh run.sh spirals
+NERVE_REFRESH=300 NERVE_SEED=zero sh run.sh spirals
+```
+
+`original` is the default. `shuffle` rearranges all 256 starting phases
+within each 16x16 patch, keeping RGB together. `zero` starts every
+accumulator at zero. All three continue dithering on every refresh.
+
+### Comparing the paired RGB lanes
+
+```sh
+NERVE_REFRESH=300 sh run.sh purple
+```
+
+Look for an even purple field, first across both panels, then on the
+left half of each panel, then on the right half. Each field lasts ten
+seconds with two seconds of darkness in between. Each lit pixel uses
+exactly 2 us of red and 4 us of blue per scan at matched 300 Hz, or
+3 us and 6 us at 200 Hz. The fractional remainders stay constant.
 
 ### Playing the spirals
 
@@ -105,14 +192,17 @@ Untouched controls keep following the original animation.
 
 - Go sends each 24 KiB frame in 64 numbered RPMsg packets. PRU1 writes
   the inactive DDR buffer and changes buffers only at the next scan boundary.
-  `Present` waits for PRU0 to display the last row before returning.
+  After `Upload`, Go can reuse the frame. `Wait` checks that PRU0 displayed
+  the last row before the next upload. `Present` does both in one call.
 - [PRU1](firmware/prepare.c) uses 12 KiB of shared RAM for one fractional
   remainder per color channel. It maps RGB16 into the lab's low-light
   range (12 effective input bits), dithers each refresh and prepares
   five bitplanes for the next row address.
 - [PRU0](firmware/scan.c) alternates between two 2.5 KiB sets of GPIO
-  words in its local RAM. It shifts while blanked and exposes for 1, 2,
-  4, 8 and 16 microseconds. At 200 Hz each row has 312.5 microseconds.
+  words in its local RAM. While blanked it clocks every column, writing
+  only the data lines that change after the first column. It exposes for
+  1, 2, 4, 8 and 16 microseconds. Each row has 312.5 microseconds at
+  200 Hz and 208.3 microseconds at 300 Hz.
   Preparation overlaps scanning; extra wait time is spent in darkness.
 
 The launcher reports timing and restores the previous firmware selections

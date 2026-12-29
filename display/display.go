@@ -35,10 +35,11 @@ type Timing struct {
 }
 
 type Display struct {
-	device  *os.File
-	packet  uint32
-	pending bool
-	timing  Timing
+	device     *os.File
+	packet     uint32
+	pending    bool
+	timing     Timing
+	correction *correction
 
 	// Profile enables per-packet timing and requires a profiling build of PRU1.
 	Profile bool
@@ -92,6 +93,9 @@ func (d *Display) Upload(frame *Frame) error {
 			for y := start; y < start+clocks; y++ {
 				for _, x := range [...]int{row, row + 16, row + 32, row + 48} {
 					p := frame[y][x]
+					if d.correction != nil {
+						p = d.correction.pixel(x, p)
+					}
 					binary.LittleEndian.PutUint16(msg[i:], p.R)
 					binary.LittleEndian.PutUint16(msg[i+2:], p.G)
 					binary.LittleEndian.PutUint16(msg[i+4:], p.B)

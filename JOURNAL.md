@@ -246,3 +246,44 @@ NERVE_REFRESH=300 NERVE_BRIGHT=1 sh run.sh spirals
 The brighter version used the original dithering and still showed
 banding. The cause remains open. Meeting every row deadline tells us
 the scanner kept up; the panels settled which version we liked.
+
+## 2026-12-28 — Do the bands follow the starting phases?
+
+On a second look, both 300 Hz versions had better purples. The bands
+were vertical and fixed on the display. On each panel, columns 0-7
+and 24-31 looked dimmer than columns 8-23.
+
+That 8-16-8 grouping also appears in PRU1's starting remainders. At a
+given shift clock, the second lane adds 128 to the row offset modulo
+256. Columns 8-15 and 16-23 get the same sequence, as do 0-7 and 24-31.
+
+In `nerve-lab-0016` we ran the [phase comparison](README.md#comparing-dither-phases)
+twice: original, shuffled, then all zero. We kept matched 300 Hz light,
+the 20 fps artwork target and the same spirals, with MIDI off. Each run
+lasted 30 seconds with three seconds of darkness between runs.
+
+The shuffle changed 4,075 of 4,096 starting values. Each 16x16 patch
+still contained every phase exactly once. The third run removed the
+spatial seed pattern entirely. All six runs refreshed at 299.7 Hz with
+zero late rows.
+
+We couldn't see a difference between the three versions. That weakens
+the case for the starting pattern as the cause of the bands. All three
+still accumulated fractional light and used the same scan timing.
+
+## 2026-12-28 — Is one side of a pair brighter?
+
+On each panel, columns 0-15 and 16-31 share the same 16 row addresses.
+The brighter middle would mean the second lane was brighter at addresses
+0-7 and the first lane was brighter at addresses 8-15.
+
+In `nerve-lab-0017` we ran `NERVE_REFRESH=300 sh run.sh purple`. We lit
+both lanes, then each alone. The stationary field requested 2 us of red
+and 4 us of blue on every scan, so the accumulator never had a fraction
+to carry. The display refreshed at 299.7 Hz with zero late rows.
+
+The purple looked flat, with no visible bands. At this exposure we saw
+no fixed brightness difference within a lane or from lighting its partner.
+The field also removed motion, color gradients and changes in pixel data
+along the shift register. We still need to separate those effects from
+fractional dithering.

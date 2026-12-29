@@ -50,6 +50,9 @@ static void connect(void) {
 }
 
 static void seed(void) {
+#ifdef SEED_ZERO
+  memset(errors, 0, ROWS * sizeof(*errors));
+#else
   unsigned row, x, lane;
   for (row = 0; row < ROWS; row++) {
     for (x = 0; x < CLOCKS; x++) {
@@ -59,6 +62,30 @@ static void seed(void) {
       }
     }
   }
+#ifdef SEED_SHUFFLE
+  // Each 16x16 tile already contains all 256 phases. Shuffle whole RGB
+  // triples in place, with a different, repeatable permutation per tile.
+  {
+    uint32_t state = 1;
+    for (lane = 0; lane < LANES; lane++) {
+      for (x = 0; x < CLOCKS; x += 16) {
+        unsigned i;
+        for (i = ROWS * 16 - 1; i > 0; i--) {
+          unsigned j;
+          Error tmp;
+          state ^= state << 13;
+          state ^= state >> 17;
+          state ^= state << 5;
+          j = state % (i + 1);
+          tmp = errors[i / 16][x + i % 16][lane];
+          errors[i / 16][x + i % 16][lane] = errors[j / 16][x + j % 16][lane];
+          errors[j / 16][x + j % 16][lane] = tmp;
+        }
+      }
+    }
+  }
+#endif
+#endif
 }
 
 #ifdef MATCH_300

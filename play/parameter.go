@@ -3,6 +3,14 @@ package play
 
 import "math"
 
+// Glide is the fraction of a parameter change to apply this frame.
+func Glide(dt, response float64) float64 {
+	if response == 0 {
+		return 1
+	}
+	return -math.Expm1(-dt / response)
+}
+
 // A Parameter follows its modulation until the first live adjustment.
 // Set and Step run on the animation thread, in the parameter's own units.
 type Parameter struct {
@@ -24,6 +32,6 @@ func (p *Parameter) Step(dt, modulation float64) float64 {
 		p.target = modulation
 	}
 	const response = 0.12
-	p.value += (p.target - p.value) * -math.Expm1(-dt/response)
+	p.value += (p.target - p.value) * Glide(dt, response)
 	return p.value
 }

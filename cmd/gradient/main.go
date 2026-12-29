@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jmacd/nerve/display"
+	"github.com/jmacd/nerve/internal/launch"
 )
 
 // The diagonal must cross the seam. Bar counts identify the four lanes
@@ -23,6 +24,29 @@ func layout(frame *display.Frame) {
 				frame[y][x] = display.RGB{G: 16000}
 			}
 		}
+	}
+}
+
+const (
+	purpleHold   = 10 * time.Second
+	purplePeriod = purpleHold + 2*time.Second
+)
+
+// Show both lanes, then each 16-column half of both panels separately.
+// Red and blue use exactly 3 and 6 us at 200 Hz, 2 and 4 us at matched 300 Hz.
+func purple(frame *display.Frame, elapsed time.Duration) {
+	var line [display.Size]display.RGB
+	if elapsed%purplePeriod < purpleHold {
+		stage := int(elapsed / purplePeriod)
+		for x := range line {
+			lane := 1 + (x%32)/16
+			if stage == 0 || stage == lane {
+				line[x] = display.RGB{R: 3 << 12, B: 6 << 12}
+			}
+		}
+	}
+	for y := range frame {
+		frame[y] = line
 	}
 }
 
@@ -45,7 +69,7 @@ func draw(frame *display.Frame, t float64) {
 }
 
 func run() (err error) {
-	mode := flag.String("mode", "gradient", "gradient, spirals, layout, or dark")
+	mode := flag.String("mode", "gradient", "gradient, spirals, layout, purple, or dark")
 	fps := flag.Int("fps", 20, "artwork frames per second (0 for uncapped)")
 	profiling := flag.Bool("profile", false, "report stage timings (requires profiled PRU1 firmware)")
 	pipeline := flag.Bool("pipeline", true, "draw the next frame before waiting for acknowledgement")
@@ -56,24 +80,26 @@ func run() (err error) {
 	var frame display.Frame
 	var duration time.Duration
 	var scene *spirals
-	var midi *midiInput
+	var midi *launch.Port
 	switch *mode {
 	case "dark":
 		duration = 2 * time.Second
 	case "layout":
 		duration = 15 * time.Second
+	case "purple":
+		duration = 2*purplePeriod + purpleHold
 	case "gradient":
 		duration = 30 * time.Second
 	case "spirals":
 		duration = 30 * time.Second
 		scene = newSpirals()
 		if path := os.Getenv("NERVE_MIDI"); path != "" {
-			midi, err = openMIDI(path)
+			midi, err = launch.Open(path, false)
 			if err != nil {
 				return err
 			}
 			defer func() {
-				err = errors.Join(err, midi.close())
+				err = errors.Join(err, midi.Close())
 			}()
 		}
 	default:
@@ -86,6 +112,15 @@ func run() (err error) {
 	defer func() {
 		err = errors.Join(err, d.Close())
 	}()
+	if path := os.Getenv("NERVE_CALIBRATION"); path != "" {
+		c, err := display.LoadCalibration(path)
+		if err != nil {
+			return err
+		}
+		if err := d.SetCalibration(c); err != nil {
+			return err
+		}
+	}
 
 	var timings profile
 	if *profiling {
@@ -125,11 +160,13 @@ func run() (err error) {
 			renderStart = time.Now()
 		}
 		if midi != nil {
-			if inputErr = midi.poll(scene.control); inputErr != nil {
+			if inputErr = midi.Poll(scene.control, nil); inputErr != nil {
 				break
 			}
 		}
 		switch *mode {
+		case "purple":
+			purple(&frame, elapsed)
 		case "gradient":
 			draw(&frame, elapsed.Seconds())
 		case "spirals":

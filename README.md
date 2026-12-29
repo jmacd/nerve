@@ -13,7 +13,9 @@ first. We can trade peak brightness and animation speed for those qualities.
 Even when the artwork changes slowly, the panels need to refresh quickly.
 
 The challenge is to see how far we can push a BeagleBone Black and an
-Octoscroller cape. For now we're experimenting on the original Debian image.
+Octoscroller cape. The display runs on the original Debian image. On a
+second BeagleBone we're [sending frames over UIO](JOURNAL.md#2026-12-28--shared-ddr-on-debian-13)
+with the stock 7.3-bone kernel.
 
 ## Two-PRU animation
 

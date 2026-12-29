@@ -287,3 +287,72 @@ no fixed brightness difference within a lane or from lighting its partner.
 The field also removed motion, color gradients and changes in pixel data
 along the shift register. We still need to separate those effects from
 fractional dithering.
+
+## 2026-12-28 — Shared DDR on Debian 13
+
+On `marine1`, a BeagleBone Black without a cape, the stock `7.3.9-bone15`
+kernel exposes 256 KiB of DDR through `uio_pruss`. We used 48 KiB for
+two 64x64 RGB16 frames. [Go](experiments/uio/host/main.go) packs a
+changing pattern in J1/J2 scan order, copies it to alternating banks and
+publishes a sequence number in PRU1 local RAM. [PRU1](experiments/uio/verify.c)
+copies one row at a time, checks every channel against the sequence and
+pixel coordinates, then acknowledges the frame. Go polls for that reply
+before writing another frame. PRU0 stays stopped.
+
+We tried two ways of copying the same 24 KiB. With Go 1.25.5 on ARMv7,
+array assignment emitted a loop of 16-bit stores. The built-in `copy`
+used `runtime.memmove` with multiple-register loads and stores.
+
+| ARM wall time (ms) | 20 fps mean | p95 | p99 | Max | Uncapped mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Array assignment + publish | 1.962 | 2.170 | 3.335 | 3.626 | 1.835 |
+| `copy` + publish | 0.584 | 0.830 | 1.516 | 2.136 | 0.474 |
+| `copy` through verification reply | 1.214 | 1.459 | 2.046 | 2.734 | 1.107 |
+
+Each run verified 100 paced frames and 1,000 uncapped, then caught an
+intentional one-bit error in blue at (63,63). We kept `copy`. Packing
+took another 0.191 ms on average at 20 fps. PRU1's DDR reads averaged
+11.8 us per row, included in the reply time.
+
+### What we'll keep for the 64x64 display
+
+We'll use **UIO on the stock 7.3-bone kernel** for the two-panel port.
+On `marine1` we can publish a frame in well under 1 ms on average
+using the DDR that Linux already provides. We'll keep `nervekit`
+running the 5.10 RPMsg player as our reference.
+
+On `nervekit` the 64 RPMsg writes averaged 1.745 ms with uncapped
+spirals. The boards and workloads differ, and the replies mean different
+things. Here PRU1 replies when it has checked the pixels. On `nervekit`
+it waits until PRU0 has displayed the last row.
+
+UIO changes how Go fills the framebuffer. EDMA would change how PRU1
+fetches a row. At 11.8 us out of 312.5 us per row, we'll keep `memcpy`
+for now.
+
+Next we'll run the dither and bitplane loops on PRU1 and have PRU0
+consume rows at 200 Hz without touching the GPIOs. We'll acknowledge
+each frame after its last row and measure delivery time and late rows
+with both PRUs running.
+
+### Repeat the GPIO-free experiment
+
+The December 15 Debian 13.8 image has the UIO overlay, TI compiler and
+`/opt/source/py-uio` examples installed. Use an idle board with both
+PRUs stopped and no other users of the UIO memory. To run the installed
+copy from the Mac:
+
+```sh
+ssh noyo@marine1 'cd ~/nerve-uio-0001/experiments/uio && make run'
+```
+
+To build from source, run these commands from the repository root.
+Choose a fresh directory on the board.
+
+```sh
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o experiments/uio/frames ./experiments/uio/host
+ssh noyo@marine1 'mkdir ~/nerve-uio && cd ~/nerve-uio && mkdir -p firmware experiments/uio'
+scp firmware/pipeline.h noyo@marine1:nerve-uio/firmware/
+scp experiments/uio/{frames,Makefile,run.py,verify.c} noyo@marine1:nerve-uio/experiments/uio/
+ssh noyo@marine1 'cd ~/nerve-uio/experiments/uio && make run'
+```

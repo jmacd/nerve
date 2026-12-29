@@ -14,8 +14,8 @@ Even when the artwork changes slowly, the panels need to refresh quickly.
 
 The challenge is to see how far we can push a BeagleBone Black and an
 Octoscroller cape. The display runs on the original Debian image. On a
-second BeagleBone we're [checking the dithered rows at 200 Hz](JOURNAL.md#2026-12-28--two-prus-without-panels)
-using UIO on the stock 7.3-bone kernel.
+second BeagleBone we're [running the player on Debian 13](#blanked-playback-on-debian-13)
+using UIO on the stock 7.3-bone kernel, with the headers disconnected.
 
 ## Two-PRU animation
 
@@ -28,6 +28,41 @@ The [gradient](cmd/gradient/main.go) and [spirals](cmd/gradient/spirals.go)
 draw into a 64x64 [`display.Frame`](display/display.go) of linear RGB16
 pixels, indexed `frame[y][x]`. Go targets 20 frames per second; the PRUs
 refresh and dither the display independently.
+
+### Blanked playback on Debian 13
+
+**Use a bare board with P8 and P9 disconnected.** The UIO build drives
+the 19 J1/J2 pins at 200 Hz and holds output enable high throughout.
+These commands run the same Go artwork and calibration lab as the
+original display. The [journal](JOURNAL.md#2026-12-28--artwork-over-uio)
+records the timings and the steps for trying a new card on `nervekit`.
+
+On `marine1`, from the Mac:
+
+```sh
+ssh noyo@marine1 'cd ~/nerve-uio-0004/experiments/uio && make dark'
+ssh noyo@marine1 'cd ~/nerve-uio-0004/experiments/uio && NERVE_PROFILE=1 make spirals'
+```
+
+To deploy a fresh copy, follow the [UIO build instructions](JOURNAL.md#repeat-the-gpio-free-experiments).
+Keep the stock PRU UIO overlay. For GPIO runs, set
+`disable_uboot_overlay_video=1` in `/boot/uEnv.txt` and reboot to
+release the three HDMI pins. Run `make scan` and `make stress` before
+playing artwork.
+
+From `experiments/uio` on the board, `make layout`, `make purple`,
+`make gradient` and `make spirals` run the timed demos. With a Launch
+Control XL, select its [raw MIDI device](LAB.md#start-here):
+
+```sh
+NERVE_MIDI=/dev/snd/midiC1D0 make lab
+NERVE_PATTERN=clouds NERVE_DURATION=30s make play
+```
+
+`play` requires a saved calibration. Use `ssh -t` for interactive
+sessions. The launcher passes the open UIO descriptor to the player
+and stops both PRUs on exit. The original `sh run.sh` commands below
+use RPMsg.
 
 ### Run the installed gradient
 

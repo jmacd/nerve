@@ -1,6 +1,7 @@
 // PRU1 prepares each refresh from the last complete DDR bank.
 #include "rows.h"
 #include "mailbox.h"
+#include "timer.h"
 
 int main(void) {
   const Frame *banks = (const Frame *)box.ddr;
@@ -11,7 +12,7 @@ int main(void) {
   for (;;) {
     unsigned row = next % ROWS;
     volatile OutputRow *out = &pipe->slot[next & 1];
-    uint32_t start, elapsed;
+    uint32_t elapsed;
     if (pipe->fault) {
       box.fault = pipe->fault;
       __halt();
@@ -31,9 +32,9 @@ int main(void) {
     }
     if (!row) active = box.published;
     if (!active) continue;
-    start = *cycles;
+    restartTimer(TIMER1);
     prepare(out, &banks[active & 1].row[row], row);
-    elapsed = *cycles - start;
+    elapsed = TIMER1->cycle;
     total += elapsed;
     if (elapsed > longest) longest = elapsed;
     out->frame = active;

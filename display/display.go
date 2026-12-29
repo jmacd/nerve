@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"time"
+
+	"github.com/jmacd/nerve/internal/uio"
 )
 
 const Size = 64
@@ -31,21 +34,36 @@ type Stats struct {
 type Timing struct {
 	Pack, Write, Ack time.Duration
 
+	// UIO reports total preparation time, without the RPMsg stage breakdown.
+	UIO                                                       bool
 	Rows, PrepCycles, CopyCycles, DitherCycles, ReceiveCycles uint32
 }
 
 type Display struct {
 	device     *os.File
+	uio        *uioDisplay
 	packet     uint32
 	pending    bool
 	timing     Timing
 	correction *correction
 
-	// Profile enables per-packet timing and requires a profiling build of PRU1.
+	// Profile enables timing. RPMsg requires a profiling build of PRU1.
 	Profile bool
 }
 
+// Open uses RPMsg unless the UIO launcher passed an open PRUSS descriptor.
 func Open() (*Display, error) {
+	if value, ok := os.LookupEnv("NERVE_UIO_FD"); ok {
+		fd, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, fmt.Errorf("NERVE_UIO_FD: %w", err)
+		}
+		link, err := uio.Open(fd)
+		if err != nil {
+			return nil, err
+		}
+		return &Display{uio: &uioDisplay{link: link}}, nil
+	}
 	f, err := os.OpenFile("/dev/rpmsg_pru31", os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
@@ -57,6 +75,9 @@ func (d *Display) Close() error {
 	var err error
 	if d.pending {
 		_, err = d.Wait()
+	}
+	if d.uio != nil {
+		return errors.Join(err, d.uio.link.Close())
 	}
 	return errors.Join(err, d.device.Close())
 }
@@ -70,11 +91,14 @@ func (d *Display) Present(frame *Frame) (Stats, error) {
 	return d.Wait()
 }
 
-// Upload sends all packets before returning, so the caller can immediately
+// Upload transfers the whole frame before returning, so the caller can immediately
 // reuse frame. Call Wait before the next upload. Use only one writer.
 func (d *Display) Upload(frame *Frame) error {
 	if d.pending {
-		return fmt.Errorf("frame %d still awaiting acknowledgement", d.packet/64)
+		return errors.New("previous frame still awaiting acknowledgement")
+	}
+	if d.uio != nil {
+		return d.uploadUIO(frame)
 	}
 	var timing Timing
 	var uploadStart, writeStart time.Time
@@ -133,6 +157,9 @@ func (d *Display) Wait() (Stats, error) {
 		return Stats{}, fmt.Errorf("no frame awaiting acknowledgement")
 	}
 	d.pending = false
+	if d.uio != nil {
+		return d.waitUIO()
+	}
 	timing := d.timing
 	// RPMsg reads are datagrams; the TI driver returns an entire message.
 	var buf [496]byte

@@ -7,6 +7,8 @@
 /experiments/pins/*.obj
 /experiments/uio/*.obj
 /experiments/uio/frames
+/experiments/uio/gradient
+/experiments/uio/lab
 /firmware/*.obj
 /firmware/*.map
 /firmware/gradient

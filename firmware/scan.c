@@ -1,7 +1,13 @@
 // PRU0 is the only writer of the panel GPIOs.
 #include "pipeline.h"
+#ifdef UIO_BLANK
+#include "timer.h"
+#define ELAPSED TIMER0->cycle
+#else
 #include <am335x/pru_cfg.h>
 #include <am335x/pru_ctrl.h>
+#define ELAPSED PRU0_CTRL.CYCLE
+#endif
 
 #pragma DATA_SECTION(pipe, ".pipeline")
 static volatile Pipeline pipe;
@@ -10,6 +16,7 @@ static volatile uint32_t *const gpio0 = (volatile uint32_t *)0x44e07000;
 static volatile uint32_t *const gpio1 = (volatile uint32_t *)0x4804c000;
 static volatile uint32_t *const gpio2 = (volatile uint32_t *)0x481ac000;
 
+#define DATAIN (0x138 / 4)
 #define CLEAR (0x190 / 4)
 #define SET (0x194 / 4)
 #define CLOCK BIT(19)
@@ -28,6 +35,8 @@ static volatile uint32_t *const gpio2 = (volatile uint32_t *)0x481ac000;
 // Force both SET and CLEAR on each data bank at every clock. Leave OE
 // high, but keep the GPIO write and exposure delay in the timing budget.
 static volatile Pixel alternating[CLOCKS];
+#endif
+#if defined(STRESS) || defined(UIO_BLANK)
 #define ENABLE_MASK 0u
 #else
 #define ENABLE_MASK BLANK
@@ -77,14 +86,37 @@ static void shift(const volatile Pixel *pixels) {
 } while (0)
 
 static void reset_timer(void) {
+#ifdef UIO_BLANK
+  restartTimer(TIMER0);
+#else
   PRU0_CTRL.CTRL_bit.CTR_EN = 0;
   PRU0_CTRL.CYCLE = 0;
   PRU0_CTRL.CTRL_bit.CTR_EN = 1;
+#endif
 }
+
+#ifdef UIO_BLANK
+// With the input receivers enabled, DATAIN samples the pads, not the
+// output register. The longest blanked exposure lets the levels settle.
+static uint32_t check_pads(const volatile OutputRow *row, unsigned address) {
+#ifdef STRESS
+  const volatile Pixel *last = &alternating[CLOCKS - 1];
+#else
+  const volatile Pixel *last = &row->plane[PLANES - 1][CLOCKS - 1];
+#endif
+  if ((gpio1[DATAIN] & (BLANK | ADDRESS | LATCH | CLOCK)) != (BLANK | (address << 12)))
+    return 5;
+  if ((gpio0[DATAIN] & DATA0) != last->bank0) return 6;
+  if ((gpio2[DATAIN] & DATA2) != last->bank2) return 7;
+  return 0;
+}
+#endif
 
 int main(void) {
   uint32_t next = 0, frame = 0, idle = 0;
+#ifndef UIO_BLANK
   CT_CFG.SYSCFG_bit.STANDBY_INIT = 0;
+#endif
   gpio1[SET] = BLANK;
   gpio1[CLEAR] = LATCH | CLOCK;
 #ifdef STRESS
@@ -101,13 +133,20 @@ int main(void) {
   pipe.late = pipe.maxRow = pipe.fault = 0;
 
   // The launcher starts PRU0 before PRU1. Stay blank until the first upload.
-  while (!pipe.produced) {}
+  while (!pipe.produced) {
+#ifdef UIO_BLANK
+    if (ELAPSED >= 200000000u) {
+      pipe.fault = 1;
+      __halt();
+    }
+#endif
+  }
   for (;;) {
     const volatile OutputRow *row = &pipe.slot[next & 1];
     unsigned address = next % ROWS;
     uint32_t cycles;
     reset_timer();
-    while (next == pipe.produced && PRU0_CTRL.CYCLE < 20000000u) {}
+    while (next == pipe.produced && ELAPSED < 20000000u) {}
     if (next == pipe.produced) {
       pipe.fault = 1; // No new row for 100 ms.
       break;
@@ -127,14 +166,18 @@ int main(void) {
     DISPLAY(2);
     DISPLAY(3);
     DISPLAY(4);
-    pipe.consumed = ++next;
-    if (address == ROWS - 1) pipe.shown = frame;
+#ifdef UIO_BLANK
+    pipe.fault = check_pads(row, address);
+    if (pipe.fault) break;
+#endif
 
-    cycles = PRU0_CTRL.CYCLE;
+    pipe.consumed = ++next;
+    cycles = ELAPSED;
     if (cycles > pipe.maxRow) pipe.maxRow = cycles;
     if (cycles > ROW_CYCLES) pipe.late++;
-    while (PRU0_CTRL.CYCLE < ROW_CYCLES) {}
-    idle += PRU0_CTRL.CYCLE;
+    if (address == ROWS - 1) pipe.shown = frame;
+    while (ELAPSED < ROW_CYCLES) {}
+    idle += ELAPSED;
     if (idle >= 400000000u) {
       pipe.fault = 3; // No new artwork for two seconds.
       break;

@@ -1,4 +1,5 @@
 import fcntl
+import os
 import signal
 import subprocess
 import sys
@@ -42,9 +43,52 @@ def running(core, entry, shared=False):
             raise RuntimeError("PRU failed to stop")
 
 
-if sys.argv[1:] not in ([], ["pipeline"]):
-    raise SystemExit("usage: run.py [pipeline]")
-pipeline = len(sys.argv) == 2
+def play(command, fd, timeout):
+    env = dict(os.environ, NERVE_UIO_FD=str(fd))
+    # Give the lab a chance to blank the display and reset controller LEDs
+    # before releasing the PRUs on an interrupt or SSH disconnect.
+    with subprocess.Popen(command, env=env, pass_fds=(fd,), start_new_session=True) as child:
+        try:
+            status = child.wait(timeout=timeout)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+        if status:
+            raise SystemExit(f"{command[0]} exited with status {status}")
+
+
+probes = ("verify", "pipeline", "scan", "stress")
+demos = ("dark", "layout", "purple", "gradient", "spirals")
+players = ("lab", "play")
+mode = sys.argv[1] if len(sys.argv) == 2 else "verify"
+if len(sys.argv) > 2 or mode not in probes + demos + players:
+    raise SystemExit("usage: run.py [pipeline|scan|stress|dark|layout|purple|gradient|spirals|lab|play]")
+artwork = mode in demos + players
+pipeline = mode != "verify"
+gpio = artwork or mode in ("scan", "stress")
+if artwork:
+    for name, default in (("NERVE_REFRESH", "200"), ("NERVE_SEED", "original"), ("NERVE_BRIGHT", "0")):
+        if os.environ.get(name, default) != default:
+            raise SystemExit(f"UIO requires {name}={default}")
+    fps = int(os.environ.get("NERVE_FPS", "20"))
+    profile = os.environ.get("NERVE_PROFILE", "0")
+    overlap = os.environ.get("NERVE_PIPELINE", "1")
+    if not 0 <= fps <= 200 or profile not in ("0", "1") or overlap not in ("0", "1"):
+        raise SystemExit("use 0-200 fps and 0 or 1 for NERVE_PROFILE and NERVE_PIPELINE")
+    args = [f"-mode={mode}", f"-fps={fps}"]
+    if mode in players:
+        if not fps or profile != "0" or overlap != "1":
+            raise SystemExit("lab and play require pipelining, positive fps and no profiling")
+        if mode == "lab" and not os.environ.get("NERVE_MIDI"):
+            raise SystemExit("set NERVE_MIDI to the Launch Control XL device")
+        command = ["./lab", *args, "-duration=" + os.environ.get("NERVE_DURATION", "0")]
+    else:
+        command = ["./gradient", *args, f"-profile={profile}", f"-pipeline={overlap}"]
+signal.signal(signal.SIGINT, interrupted)
 signal.signal(signal.SIGHUP, interrupted)
 signal.signal(signal.SIGTERM, interrupted)
 pruss = Icss("/dev/uio/pruss/module")
@@ -56,17 +100,23 @@ if pruss.ddr.size < 2 * 64 * 64 * 6:
     raise RuntimeError("DDR region too small for two RGB16 frames")
 if not all(core.halted for core in pruss.cores):
     raise RuntimeError("both PRUs must be idle")
-if pruss.cfg.standbyreq or pruss.cfg.mwait or pruss.cfg.ocp & 2:
-    raise RuntimeError("PRU1 requires direct access to DDR through the OCP port")
+if pruss.cfg.standbyreq or pruss.cfg.mwait or pruss.cfg.ocp & (3 if gpio else 2):
+    raise RuntimeError("PRUs require direct OCP addressing for DDR and GPIO")
 
 if pipeline:
-    consumer = load(pruss.core0, "consume.out")
+    scanner = "uio-stress.out" if mode == "stress" else "uio-scan.out"
+    consumer = load(pruss.core0, scanner if gpio else "consume.out")
 producer = load(pruss.core1, "produce.out" if pipeline else "verify.out")
 pruss.core1.map(c_uint32 * 12, 0x1f00)[:] = [pruss.ddr.address] + [0] * 11
 
 with ExitStack() as stack:
+    if gpio:
+        from panel_pins import blanked
+        stack.enter_context(blanked())
     if pipeline:
         stack.enter_context(running(pruss.core0, consumer))
     stack.enter_context(running(pruss.core1, producer, shared=pipeline))
-    # At 200 MHz the free-running cycle counters saturate after 21 seconds.
-    subprocess.run(["./frames", str(fd), *sys.argv[1:]], pass_fds=(fd,), check=True, timeout=15)
+    if artwork:
+        play(command, fd, None if mode in players else 38)
+    else:
+        subprocess.run(["./frames", str(fd), *sys.argv[1:]], pass_fds=(fd,), check=True, timeout=15)

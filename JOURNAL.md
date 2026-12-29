@@ -385,8 +385,101 @@ Choose a fresh directory on the board.
 
 ```sh
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o experiments/uio/frames ./experiments/uio/host
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o experiments/uio/ ./cmd/gradient ./cmd/lab
 ssh noyo@marine1 'mkdir ~/nerve-uio && cd ~/nerve-uio && mkdir -p firmware experiments/uio'
-scp firmware/{pipeline.h,rows.h,slots.cmd} noyo@marine1:nerve-uio/firmware/
-scp experiments/uio/{frames,Makefile,run.py,*.h,*.c} noyo@marine1:nerve-uio/experiments/uio/
+scp firmware/{pipeline.h,rows.h,slots.cmd,scan.c} noyo@marine1:nerve-uio/firmware/
+scp experiments/uio/{frames,gradient,lab,Makefile,*.py,*.h,*.c} noyo@marine1:nerve-uio/experiments/uio/
 ssh noyo@marine1 'cd ~/nerve-uio/experiments/uio && make run && make pipeline'
 ```
+
+## 2026-12-28 — Blanked GPIO scans on Debian 13
+
+On `marine1` the HDMI overlay claimed P8-27, P8-28 and P8-29 even
+with the monitor disconnected. We saved `/boot/uEnv.txt` as
+`~/nerve-uio-0003/uEnv.txt.before`, uncommented just
+`disable_uboot_overlay_video=1` and rebooted. All 19 J1/J2 pads then
+had GPIO mode 7 with input receivers enabled. We kept the stock UIO
+overlay and kernel.
+
+The [launcher](experiments/uio/panel_pins.py) finds each GPIO bank
+by its hardware address. On this boot GPIO0, GPIO1 and GPIO2 appeared
+as `gpiochip3`, `gpiochip0` and `gpiochip1`. We use libgpiod to claim
+OE first and hold it high. Both PRUs stop before the lines return to
+inputs, with OE last on its pull-up.
+
+**Use a bare board with P8 and P9 disconnected.** Both commands drive
+the headers. `scan` shifts PRU1's dithered data. `stress` switches all
+twelve data lines every clock. Both run the [panel scanner](firmware/scan.c)
+with output disabled and all five exposure delays intact.
+
+```sh
+ssh noyo@marine1 'cd ~/nerve-uio-0003/experiments/uio && make scan'
+ssh noyo@marine1 'cd ~/nerve-uio-0003/experiments/uio && make stress'
+```
+
+| `nerve-uio-0003` | Scan | Stress |
+| --- | ---: | ---: |
+| Refresh Hz | 199.9 | 199.9 |
+| Complete scans | 1,391 | 1,391 |
+| Late rows | 0 | 0 |
+| Maximum PRU0 row (us) | 160.6 | 201.2 |
+| Maximum PRU1 preparation (us) | 141.2 | 142.0 |
+| Mean DDR copy + publish at 20 fps (ms) | 0.537 | 0.544 |
+| Mean DDR copy through last-row reply at 20 fps (ms) | 7.732 | 7.859 |
+
+The slowest row left 111.3 us of the 312.5 us budget. These times
+include reading back all 19 pads after the last plane of each row.
+The settled levels matched the last pixel, row address, low clock
+and latch, and high OE. We still need the cape and panels to judge
+the clock edges under load and the light they produce.
+
+## 2026-12-28 — Artwork over UIO
+
+We ran the existing Go player and lab on `marine1` in `nerve-uio-0004`.
+The [launcher](experiments/uio/run.py) passes an open UIO descriptor
+to `display.Open` through `NERVE_UIO_FD`. Without that descriptor the
+player uses the original RPMsg device. The probes and player share the
+[DDR upload and acknowledgement code](internal/uio/uio.go).
+
+The PRU cycle counters stop after about 21 seconds at 200 MHz. The
+short probes finished before then. For playback we restart each
+counter at the start of each row, as on `nervekit`.
+
+We ran `NERVE_PROFILE=1 make spirals` for 30 seconds with the headers
+disconnected. The player delivered 20.0 artwork fps at 199.9 Hz refresh
+with zero late rows. PRU0 took at most 148.3 us per row. PRU1 averaged
+135.38 us and took at most 137.4 us.
+
+| ARM wall time (ms) | Mean | 95th percentile |
+| --- | ---: | ---: |
+| Input and drawing | 44.581 | 46.003 |
+| Packing | 0.197 | 0.256 |
+| DDR copy and publish | 0.580 | 0.855 |
+| Remaining wait for reply | 0.019 | 0.015 |
+| Work before pacing | 45.417 | 47.186 |
+
+We sent MIDI bytes through a pseudo-terminal in place of the Launch
+Control XL. The lab switched to spirals, sent LED updates and saved
+brightness at 0.5. `make play` loaded that calibration for clouds.
+With the same correction we checked all 4,096 pixels of the layout
+pattern in DDR, including the four lanes and the white diagonal.
+The last upload was black. We still need to try the physical controller
+and look at the panels.
+
+### Before changing `nervekit`
+
+Use a **spare microSD card** with the non-flashing BeagleBone Black
+Debian 13.8 IoT image (December 15, 2026, 7.3-bone). Keep the original
+card and eMMC intact. The original installation used the card for
+`/home`. Confirm the mounts with `findmnt -T /` and `findmnt -T "$HOME"`
+and save the current calibration off the board before swapping cards.
+Check `NERVE_CALIBRATION` and `~/.config/nerve/calibration.json`.
+
+Power down and disconnect power to both the board and panels before
+changing the hardware. Start with the cape removed. Confirm the new
+card is the root filesystem, `uname -r` reports the intended kernel,
+and the new account can administer the board. Repeat the GPIO-free
+checks first, then the [blanked GPIO scans](#2026-12-28--blanked-gpio-scans-on-debian-13)
+and [artwork runs](README.md#blanked-playback-on-debian-13). Keep the
+original installation for the visual comparison. The UIO scanner still
+holds OE high.
